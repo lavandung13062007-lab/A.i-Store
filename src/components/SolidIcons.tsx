@@ -13,7 +13,7 @@ export function BrandLogo({ className = 'w-12 h-12' }: IconProps) {
       viewBox="0 0 512 512"
       className={`${className} shrink-0 select-none`}
       role="img"
-      aria-label="Vibe Store"
+      aria-label="A.i Store"
     >
       <defs>
         <linearGradient id="brand-ai-bg" x1="0" y1="0" x2="0" y2="1">

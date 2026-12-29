@@ -4,6 +4,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  getDocsFromCache,
   increment,
   limit,
   orderBy,
@@ -55,9 +56,90 @@ export async function fetchLinkMetadata(rawUrl: string, force = false): Promise<
   const res = await fetch(`/api/fetch-meta?url=${encodeURIComponent(normalized)}${suffix}`);
   if (!res.ok) {
     const errData = await res.json().catch(() => ({}));
-    throw new Error(errData?.error || 'Không thể lấy thông tin từ link này.');
+    const err = new Error(errData?.error || 'Không thể lấy thông tin từ link này.') as Error & {
+      status?: number;
+    };
+    err.status = res.status;
+    throw err;
   }
   return (await res.json()) as LinkMetadata;
+}
+
+function mapCategoryDoc(d: { id: string; data: () => Record<string, unknown> }): CategoryDoc {
+  const data = d.data();
+  return {
+    id: d.id,
+    name: String(data.name ?? ''),
+    type: data.type === 'game' ? 'game' : 'app',
+    order: Number(data.order ?? 0),
+    iconEmoji: typeof data.iconEmoji === 'string' ? data.iconEmoji : '',
+    bgImage: typeof data.bgImage === 'string' ? data.bgImage : '',
+    genres: Array.isArray(data.genres)
+      ? data.genres
+          .filter((g): g is string => typeof g === 'string' && g.trim().length > 0)
+          .slice(0, SCHEMA_LIMITS.MAX_GENRES)
+      : [],
+    createdAt: toMillis(data.createdAt),
+  };
+}
+
+function mapProductDoc(d: { id: string; data: () => Record<string, unknown> }): ProductDoc {
+  const data = d.data();
+  return {
+    id: d.id,
+    title: String(data.title ?? ''),
+    description: String(data.description ?? ''),
+    url: String(data.url ?? ''),
+    type: data.type === 'game' ? 'game' : 'app',
+    categoryId: String(data.categoryId ?? ''),
+    genre: typeof data.genre === 'string' ? data.genre : '',
+    platforms: normalizePlatforms(data.platforms),
+    coverImage: String(data.coverImage ?? ''),
+    screenshots: Array.isArray(data.screenshots)
+      ? data.screenshots
+          .filter((s): s is string => typeof s === 'string')
+          .slice(0, SCHEMA_LIMITS.MAX_SCREENSHOTS)
+      : [],
+    authorName: String(data.authorName ?? ''),
+    isPinned: Boolean(data.isPinned),
+    pinStartAt: typeof data.pinStartAt === 'number' ? data.pinStartAt : 0,
+    pinEndAt: typeof data.pinEndAt === 'number' ? data.pinEndAt : 0,
+    pinKeepAfterExpiry:
+      typeof data.pinKeepAfterExpiry === 'boolean' ? data.pinKeepAfterExpiry : true,
+    isDeleted: Boolean(data.isDeleted),
+    isPublishedToFeed:
+      typeof data.isPublishedToFeed === 'boolean' ? data.isPublishedToFeed : true,
+    feedPublishedAt: toMillis(data.feedPublishedAt),
+    visitCount: typeof data.visitCount === 'number' ? data.visitCount : 0,
+    lastVisitorId: String(data.lastVisitorId ?? ''),
+    likeCount: typeof data.likeCount === 'number' ? data.likeCount : 0,
+    lastLikerId: String(data.lastLikerId ?? ''),
+    ratingSum: typeof data.ratingSum === 'number' ? data.ratingSum : 0,
+    ratingCount: typeof data.ratingCount === 'number' ? data.ratingCount : 0,
+    lastReviewerId: String(data.lastReviewerId ?? ''),
+    createdAt: toMillis(data.createdAt),
+    updatedAt: toMillis(data.updatedAt),
+  };
+}
+
+export async function fetchCategoriesCached(): Promise<CategoryDoc[]> {
+  try {
+    const q = query(collection(db, 'categories'), orderBy('order', 'asc'), limit(100));
+    const snap = await getDocsFromCache(q);
+    return snap.docs.map(mapCategoryDoc);
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchProductsCached(): Promise<ProductDoc[]> {
+  try {
+    const q = query(collection(db, 'products'), orderBy('createdAt', 'desc'), limit(200));
+    const snap = await getDocsFromCache(q);
+    return snap.docs.map(mapProductDoc);
+  } catch {
+    return [];
+  }
 }
 
 export async function fetchCategories(): Promise<CategoryDoc[]> {
@@ -65,21 +147,7 @@ export async function fetchCategories(): Promise<CategoryDoc[]> {
   try {
     const q = query(collection(db, path), orderBy('order', 'asc'), limit(100));
     const snap = await getDocs(q);
-    return snap.docs.map((d) => {
-      const data = d.data();
-      return {
-        id: d.id,
-        name: String(data.name ?? ''),
-        type: data.type === 'game' ? 'game' : 'app',
-        order: Number(data.order ?? 0),
-        iconEmoji: typeof data.iconEmoji === 'string' ? data.iconEmoji : '',
-        bgImage: typeof data.bgImage === 'string' ? data.bgImage : '',
-        genres: Array.isArray(data.genres)
-          ? data.genres.filter((g): g is string => typeof g === 'string' && g.trim().length > 0).slice(0, SCHEMA_LIMITS.MAX_GENRES)
-          : [],
-        createdAt: toMillis(data.createdAt),
-      };
-    });
+    return snap.docs.map(mapCategoryDoc);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -90,42 +158,7 @@ export async function fetchProducts(): Promise<ProductDoc[]> {
   try {
     const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(200));
     const snap = await getDocs(q);
-    return snap.docs.map((d) => {
-      const data = d.data();
-      return {
-        id: d.id,
-        title: String(data.title ?? ''),
-        description: String(data.description ?? ''),
-        url: String(data.url ?? ''),
-        type: data.type === 'game' ? 'game' : 'app',
-        categoryId: String(data.categoryId ?? ''),
-        genre: typeof data.genre === 'string' ? data.genre : '',
-        platforms: normalizePlatforms(data.platforms),
-        coverImage: String(data.coverImage ?? ''),
-        screenshots: Array.isArray(data.screenshots)
-          ? data.screenshots.filter((s): s is string => typeof s === 'string').slice(0, SCHEMA_LIMITS.MAX_SCREENSHOTS)
-          : [],
-        authorName: String(data.authorName ?? ''),
-        isPinned: Boolean(data.isPinned),
-        pinStartAt: typeof data.pinStartAt === 'number' ? data.pinStartAt : 0,
-        pinEndAt: typeof data.pinEndAt === 'number' ? data.pinEndAt : 0,
-        pinKeepAfterExpiry:
-          typeof data.pinKeepAfterExpiry === 'boolean' ? data.pinKeepAfterExpiry : true,
-        isDeleted: Boolean(data.isDeleted),
-        isPublishedToFeed:
-          typeof data.isPublishedToFeed === 'boolean' ? data.isPublishedToFeed : true,
-        feedPublishedAt: toMillis(data.feedPublishedAt),
-        visitCount: typeof data.visitCount === 'number' ? data.visitCount : 0,
-        lastVisitorId: String(data.lastVisitorId ?? ''),
-        likeCount: typeof data.likeCount === 'number' ? data.likeCount : 0,
-        lastLikerId: String(data.lastLikerId ?? ''),
-        ratingSum: typeof data.ratingSum === 'number' ? data.ratingSum : 0,
-        ratingCount: typeof data.ratingCount === 'number' ? data.ratingCount : 0,
-        lastReviewerId: String(data.lastReviewerId ?? ''),
-        createdAt: toMillis(data.createdAt),
-        updatedAt: toMillis(data.updatedAt),
-      };
-    });
+    return snap.docs.map(mapProductDoc);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }

@@ -255,7 +255,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Vibe Coding Store server listening on http://localhost:${PORT}`);
+    console.log(`A.i Store server listening on http://localhost:${PORT}`);
   });
 }
 

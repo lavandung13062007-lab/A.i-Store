@@ -12,6 +12,30 @@ interface CachedMeta {
 
 const memoryCache = new Map<string, CachedMeta>();
 const inflight = new Map<string, Promise<LinkMetadata | null>>();
+let metaEndpointMissing = false;
+let activeRequests = 0;
+const MAX_CONCURRENT = 2;
+const queue: Array<() => void> = [];
+
+function runWithLimit<T>(fn: () => Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const start = () => {
+      activeRequests += 1;
+      fn()
+        .then(resolve, reject)
+        .finally(() => {
+          activeRequests -= 1;
+          const next = queue.shift();
+          if (next) next();
+        });
+    };
+    if (activeRequests < MAX_CONCURRENT) {
+      start();
+    } else {
+      queue.push(start);
+    }
+  });
+}
 
 function readCached(key: string): LinkMetadata | null {
   const mem = memoryCache.get(key);
@@ -43,6 +67,7 @@ function writeCached(key: string, data: LinkMetadata) {
 }
 
 export function loadLiveMeta(rawUrl: string): Promise<LinkMetadata | null> {
+  if (metaEndpointMissing) return Promise.resolve(null);
   const normalized = normalizeUrl(rawUrl);
   if (!normalized || !normalized.includes('.')) return Promise.resolve(null);
   const key = normalized.toLowerCase();
@@ -53,14 +78,24 @@ export function loadLiveMeta(rawUrl: string): Promise<LinkMetadata | null> {
   const existing = inflight.get(key);
   if (existing) return existing;
 
-  const promise = fetchLinkMetadata(normalized)
+  const promise = runWithLimit(() => fetchLinkMetadata(normalized))
     .then((data) => {
       if (data && !data.partial) {
         writeCached(key, data);
       }
       return data;
     })
-    .catch(() => null)
+    .catch((err: unknown) => {
+      if (
+        typeof err === 'object' &&
+        err !== null &&
+        'status' in err &&
+        (err as { status?: number }).status === 404
+      ) {
+        metaEndpointMissing = true;
+      }
+      return null;
+    })
     .finally(() => {
       inflight.delete(key);
     });

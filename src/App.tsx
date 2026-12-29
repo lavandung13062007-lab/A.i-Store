@@ -25,7 +25,9 @@ import {
 import { SubmitView } from './components/SubmitView';
 import {
   fetchCategories,
+  fetchCategoriesCached,
   fetchProducts,
+  fetchProductsCached,
   hasDeviceLiked,
   recordUniqueLike,
   recordUniqueVisit,
@@ -88,7 +90,23 @@ function ShowcaseApp() {
   }, []);
 
   useEffect(() => {
-    void loadCatalog();
+    let active = true;
+    // Render cached IndexedDB catalog instantly on repeat visits, then refresh live data
+    Promise.all([fetchCategoriesCached(), fetchProductsCached()])
+      .then(([cachedCats, cachedProds]) => {
+        if (!active) return;
+        if (cachedCats.length > 0 || cachedProds.length > 0) {
+          setCategories(cachedCats);
+          setProducts(cachedProds);
+          setLoading(false);
+        }
+      })
+      .finally(() => {
+        if (active) void loadCatalog();
+      });
+    return () => {
+      active = false;
+    };
   }, [loadCatalog]);
 
   // Open shared deep link /?app=<productId> directly to the app's detail page
@@ -383,6 +401,28 @@ function ShowcaseApp() {
                 Hôm nay
               </h1>
             </header>
+
+            {/* Instant dark skeleton while first-ever load fetches catalog */}
+            {loading && products.length === 0 && (
+              <div className="space-y-4 animate-pulse" aria-hidden="true">
+                <div className="w-full aspect-square rounded-2xl bg-[#14161C]" />
+                <div className="space-y-2.5">
+                  {[0, 1, 2, 3].map((i) => (
+                    <div
+                      key={i}
+                      className="p-3 rounded-2xl bg-[#14161C] flex items-center gap-3"
+                    >
+                      <div className="w-12 h-12 rounded-xl bg-[#1C202B] shrink-0" />
+                      <div className="flex-1 space-y-2">
+                        <div className="h-3.5 w-2/5 rounded-full bg-[#1C202B]" />
+                        <div className="h-3 w-1/4 rounded-full bg-[#1C202B]" />
+                      </div>
+                      <div className="h-8 w-20 rounded-full bg-[#1C202B] shrink-0" />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* Full-width 1:1 square pinned card aligned with row buttons underneath */}
             {!loading && pinnedProducts.length > 0 && (

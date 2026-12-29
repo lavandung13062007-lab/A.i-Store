@@ -292,7 +292,7 @@ export function DiscoverPostCard({
     if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
       try {
         await navigator.share({
-          title: `${live.title} - Vibe Store`,
+          title: `${live.title} - A.i Store`,
           text: product.description ? product.description.slice(0, 120) : live.title,
           url: shareUrl,
         });

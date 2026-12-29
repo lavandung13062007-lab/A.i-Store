@@ -806,6 +806,38 @@ export function AdminPanel({
                 </div>
                 <SolidChevronRightIcon className="w-5 h-5 text-[#6B7280] shrink-0" />
               </button>
+
+              <div className="p-4 rounded-3xl bg-[#14161C] space-y-3">
+                <img
+                  src="/fb-group-cover.jpg"
+                  alt="Ảnh bìa group Facebook A.i Store"
+                  className="w-full aspect-video rounded-2xl object-cover bg-[#0B0D11]"
+                />
+                <a
+                  href="/fb-group-cover.jpg"
+                  download="ai-store-cover.jpg"
+                  onClick={async (e) => {
+                    try {
+                      e.preventDefault();
+                      const res = await fetch('/fb-group-cover.jpg');
+                      const blob = await res.blob();
+                      const blobUrl = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = blobUrl;
+                      a.download = 'ai-store-cover.jpg';
+                      document.body.appendChild(a);
+                      a.click();
+                      a.remove();
+                      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+                    } catch {
+                      // allow default fallback
+                    }
+                  }}
+                  className="w-full min-h-[46px] rounded-2xl bg-[#2563EB] hover:bg-[#3B82F6] text-white text-sm font-semibold flex items-center justify-center transition-colors active:scale-[0.99]"
+                >
+                  Tải ảnh bìa Facebook
+                </a>
+              </div>
             </div>
           )}
 

@@ -167,7 +167,7 @@ export function ProductDetailSheet({
     if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
       try {
         await navigator.share({
-          title: `${live.title} - Vibe Store`,
+          title: `${live.title} - A.i Store`,
           text: product.description ? product.description.slice(0, 120) : live.title,
           url: shareUrl,
         });
@@ -209,7 +209,7 @@ export function ProductDetailSheet({
       aria-modal="true"
       aria-label={product.title}
     >
-      {/* Top sticky Back & Share bar (shares Vibe Store internal link only) */}
+      {/* Top sticky Back & Share bar (shares A.i Store internal link only) */}
       <header className="shrink-0 pt-safe bg-[#0B0D11]/95 backdrop-blur-md">
         <div className="h-14 px-4 sm:px-6 flex items-center justify-between gap-3">
           <button
