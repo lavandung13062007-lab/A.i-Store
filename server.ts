@@ -74,6 +74,20 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
 
+  // Instant server-side redirect from old published AI Studio domain to Vercel (preserves ?app= links)
+  app.use((req, res, next) => {
+    const rawHost = req.headers['x-forwarded-host'] || req.headers.host || '';
+    const host = String(rawHost).split(',')[0].split(':')[0].trim().toLowerCase();
+    if (
+      (host === 'vibehub-kho-s-n-ph-m-vibe-coding.ai.studio' || host.endsWith('.ai.studio')) &&
+      !req.path.startsWith('/api/')
+    ) {
+      res.redirect(302, `https://ai-store-flax.vercel.app${req.originalUrl}`);
+      return;
+    }
+    next();
+  });
+
   // Lightweight in-memory metadata cache so creator updates sync smoothly without hammering sites
   const metaCache = new Map<string, { expiresAt: number; payload: Record<string, unknown> }>();
   const META_CACHE_TTL_MS = 5 * 60 * 1000;

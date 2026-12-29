@@ -3,6 +3,19 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <script>
+      (function () {
+        var h = window.location.hostname.toLowerCase();
+        if (h === 'vibehub-kho-s-n-ph-m-vibe-coding.ai.studio' || h.endsWith('.ai.studio')) {
+          window.location.replace(
+            'https://ai-store-flax.vercel.app' +
+              window.location.pathname +
+              window.location.search +
+              window.location.hash,
+          );
+        }
+      })();
+    </script>
     <title>A.i Store</title>
     <meta name="description" content="Kho trưng bày ứng dụng và trò chơi vibe coding của cộng đồng." />
     <meta property="og:title" content="A.i Store" />
