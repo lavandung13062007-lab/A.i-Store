@@ -1,0 +1,6 @@
+{
+  "name": "VibeHub — Kho Sản Phẩm Vibe Coding",
+  "description": "Trang web tối giản và thực dụng trưng bày ứng dụng và trò chơi vibe coding của cộng đồng, quản lý tập trung bởi admin.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

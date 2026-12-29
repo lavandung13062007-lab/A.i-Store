@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="vs-bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1DA1FF" />
+      <stop offset="100%" stop-color="#0D5BEF" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#vs-bg)" />
+  <g transform="translate(6, 0)" fill="#FFFFFF" stroke="#FFFFFF" stroke-linecap="round">
+    <line x1="158" y1="152" x2="296" y2="366" stroke-width="36" fill="none" />
+    <line x1="232" y1="152" x2="94" y2="366" stroke-width="36" fill="none" />
+    <line x1="96" y1="306" x2="292" y2="306" stroke-width="36" fill="none" />
+    <circle cx="346" cy="364" r="21" stroke="none" />
+    <line x1="406" y1="242" x2="406" y2="366" stroke-width="36" fill="none" />
+    <circle cx="406" cy="182" r="22" stroke="none" />
+  </g>
+</svg>

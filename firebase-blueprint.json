@@ -1,0 +1,147 @@
+{
+  "entities": {
+    "Admin": {
+      "title": "Admin",
+      "description": "Marker document granting admin curation privileges.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "format": "email", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "createdAt"]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Admin-managed category for apps or games with optional emoji icon and 6:2 banner background.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 50 },
+        "type": { "type": "string", "enum": ["app", "game"] },
+        "order": { "type": "integer" },
+        "iconEmoji": { "type": "string", "maxLength": 16 },
+        "bgImage": { "type": "string", "maxLength": 200000 },
+        "genres": { "type": "array", "description": "Sub-genres within this category (max 30)." },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "type", "order", "createdAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Showcase item curated solely by admin with up to 10 9:16 screenshots, nested genre, trash flag, feed publish state, and pin schedule.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "url": { "type": "string", "minLength": 8, "maxLength": 500, "pattern": "^https?://.+" },
+        "type": { "type": "string", "enum": ["app", "game"] },
+        "categoryId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "genre": { "type": "string", "maxLength": 40 },
+        "platforms": { "type": "array", "description": "Supported platforms: desktop, mobile, tablet (max 3)." },
+        "coverImage": { "type": "string", "maxLength": 200000 },
+        "screenshots": { "type": "array", "description": "Up to 10 vertical 9:16 screenshot images." },
+        "authorName": { "type": "string", "maxLength": 60 },
+        "isPinned": { "type": "boolean" },
+        "pinStartAt": { "type": "integer", "description": "Scheduled pin start epoch ms (0 = immediate)." },
+        "pinEndAt": { "type": "integer", "description": "Scheduled pin end epoch ms (0 = no expiry)." },
+        "pinKeepAfterExpiry": { "type": "boolean" },
+        "isDeleted": { "type": "boolean" },
+        "isPublishedToFeed": { "type": "boolean" },
+        "feedPublishedAt": { "type": "string", "format": "date-time" },
+        "visitCount": { "type": "integer" },
+        "lastVisitorId": { "type": "string", "maxLength": 64 },
+        "likeCount": { "type": "integer" },
+        "lastLikerId": { "type": "string", "maxLength": 64 },
+        "ratingSum": { "type": "integer" },
+        "ratingCount": { "type": "integer" },
+        "lastReviewerId": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "title", "description", "url", "type", "categoryId",
+        "coverImage", "authorName", "isPinned", "visitCount",
+        "lastVisitorId", "createdAt", "updatedAt"
+      ]
+    },
+    "Visit": {
+      "title": "Visit",
+      "description": "Unique device visit record guaranteeing one visit per device ID per product.",
+      "type": "object",
+      "properties": {
+        "deviceId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["deviceId", "createdAt"]
+    },
+    "Like": {
+      "title": "Like",
+      "description": "Unique device heart/like record guaranteeing one like per device ID per product.",
+      "type": "object",
+      "properties": {
+        "deviceId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["deviceId", "createdAt"]
+    },
+    "Review": {
+      "title": "Review",
+      "description": "Community comment and 1-5 star rating on a product.",
+      "type": "object",
+      "properties": {
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "rating": { "type": "integer" },
+        "comment": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "deviceId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorName", "rating", "comment", "deviceId", "createdAt"]
+    },
+    "Submission": {
+      "title": "Submission",
+      "description": "Community app submission or owner claim/edit/remove request (contact PII readable solely by admin).",
+      "type": "object",
+      "properties": {
+        "appUrl": { "type": "string", "minLength": 8, "maxLength": 500, "pattern": "^https?://.+" },
+        "zaloPhone": { "type": "string", "minLength": 3, "maxLength": 300 },
+        "kind": { "type": "string", "enum": ["submit", "claim"] },
+        "productId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productTitle": { "type": "string", "maxLength": 80 },
+        "note": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["appUrl", "zaloPhone", "status", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/Admin" },
+      "description": "Admin role documents readable only by admins."
+    },
+    "/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/Category" },
+      "description": "Publicly readable categories managed exclusively by admin."
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Publicly readable vibe-coding apps and games curated by admin."
+    },
+    "/products/{productId}/visits/{deviceId}": {
+      "schema": { "$ref": "#/entities/Visit" },
+      "description": "Per-device unique visit log enforcing 1 visit per device ID per product."
+    },
+    "/products/{productId}/likes/{deviceId}": {
+      "schema": { "$ref": "#/entities/Like" },
+      "description": "Per-device unique heart/like log enforcing 1 like per device ID per product."
+    },
+    "/products/{productId}/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/Review" },
+      "description": "Publicly readable comments and star ratings synced atomically with product rating aggregates."
+    },
+    "/submissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/Submission" },
+      "description": "Public write-only submission queue; Zalo phone PII readable solely by admin."
+    }
+  }
+}

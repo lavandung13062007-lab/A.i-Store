@@ -1,0 +1,320 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 64 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidImageString(val, maxLen) {
+      return val is string && val.size() <= maxLen && (
+        val == '' ||
+        val.matches('^/src/assets/images/.+') ||
+        val.matches('^https?://.+') ||
+        val.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$')
+      );
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        (request.auth.token.email == 'lavandung13062007@gmail.com' && request.auth.token.email_verified == true) ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // --- Validation Blueprints (synchronized with firebase-blueprint.json) ---
+    function isValidGenres(list) {
+      return list is list && list.size() <= 30 &&
+        (list.size() == 0 || (list[0] is string && list[0].size() >= 1 && list[0].size() <= 40));
+    }
+
+    function isValidCategory(data) {
+      return data.keys().hasAll(['name', 'type', 'order', 'createdAt']) &&
+        data.keys().hasOnly(['name', 'type', 'order', 'iconEmoji', 'bgImage', 'genres', 'createdAt']) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 50 &&
+        data.type in ['app', 'game'] &&
+        data.order is int && data.order >= 0 && data.order <= 999 &&
+        (!('iconEmoji' in data) || (data.iconEmoji is string && data.iconEmoji.size() <= 16)) &&
+        (!('bgImage' in data) || isValidImageString(data.bgImage, 200000)) &&
+        (!('genres' in data) || isValidGenres(data.genres)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidScreenshots(list) {
+      return list is list && list.size() <= 10 &&
+        (list.size() == 0 || isValidImageString(list[0], 100000));
+    }
+
+    function isValidPlatforms(list) {
+      return list is list && list.size() <= 3 &&
+        list.hasOnly(['desktop', 'mobile', 'tablet']);
+    }
+
+    function isValidProduct(data) {
+      return data.keys().hasAll([
+          'title', 'description', 'url', 'type', 'categoryId',
+          'coverImage', 'authorName', 'isPinned', 'visitCount',
+          'lastVisitorId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'title', 'description', 'url', 'type', 'categoryId', 'genre',
+          'platforms', 'coverImage', 'screenshots', 'authorName',
+          'isPinned', 'pinStartAt', 'pinEndAt', 'pinKeepAfterExpiry',
+          'isDeleted', 'isPublishedToFeed', 'feedPublishedAt',
+          'visitCount', 'lastVisitorId',
+          'likeCount', 'lastLikerId',
+          'ratingSum', 'ratingCount', 'lastReviewerId',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 80 &&
+        data.description is string && data.description.size() <= 1000 &&
+        data.url is string && data.url.size() >= 8 && data.url.size() <= 500 && data.url.matches('^https?://.+') &&
+        data.type in ['app', 'game'] &&
+        isValidId(data.categoryId) &&
+        (!('genre' in data) || (data.genre is string && data.genre.size() <= 40)) &&
+        (!('platforms' in data) || isValidPlatforms(data.platforms)) &&
+        isValidImageString(data.coverImage, 200000) &&
+        (!('screenshots' in data) || isValidScreenshots(data.screenshots)) &&
+        data.authorName is string && data.authorName.size() <= 60 &&
+        data.isPinned is bool &&
+        (!('pinStartAt' in data) || (data.pinStartAt is int && data.pinStartAt >= 0)) &&
+        (!('pinEndAt' in data) || (data.pinEndAt is int && data.pinEndAt >= 0)) &&
+        (!('pinKeepAfterExpiry' in data) || data.pinKeepAfterExpiry is bool) &&
+        (!('isDeleted' in data) || data.isDeleted is bool) &&
+        (!('isPublishedToFeed' in data) || data.isPublishedToFeed is bool) &&
+        (!('feedPublishedAt' in data) || data.feedPublishedAt is timestamp) &&
+        data.visitCount is int && data.visitCount >= 0 &&
+        data.lastVisitorId is string && data.lastVisitorId.size() <= 64 &&
+          (data.lastVisitorId == '' || isValidId(data.lastVisitorId)) &&
+        (!('likeCount' in data) || (data.likeCount is int && data.likeCount >= 0)) &&
+        (!('lastLikerId' in data) || (data.lastLikerId is string && data.lastLikerId.size() <= 64 && (data.lastLikerId == '' || isValidId(data.lastLikerId)))) &&
+        (!('ratingSum' in data) || (data.ratingSum is int && data.ratingSum >= 0)) &&
+        (!('ratingCount' in data) || (data.ratingCount is int && data.ratingCount >= 0)) &&
+        (!('lastReviewerId' in data) || (data.lastReviewerId is string && data.lastReviewerId.size() <= 64 && (data.lastReviewerId == '' || isValidId(data.lastReviewerId)))) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDeviceStamp(data, deviceId) {
+      return data.keys().hasAll(['deviceId', 'createdAt']) &&
+        data.keys().hasOnly(['deviceId', 'createdAt']) &&
+        isValidId(data.deviceId) &&
+        data.deviceId == deviceId &&
+        data.createdAt is timestamp &&
+        data.createdAt == request.time;
+    }
+
+    function isValidReview(data) {
+      return data.keys().hasAll(['authorName', 'rating', 'comment', 'deviceId', 'createdAt']) &&
+        data.keys().hasOnly(['authorName', 'rating', 'comment', 'deviceId', 'createdAt']) &&
+        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 40 &&
+        data.rating is int && data.rating >= 1 && data.rating <= 5 &&
+        data.comment is string && data.comment.size() >= 1 && data.comment.size() <= 300 &&
+        isValidId(data.deviceId) &&
+        data.createdAt is timestamp &&
+        data.createdAt == request.time;
+    }
+
+    function isValidSubmission(data) {
+      return data.keys().hasAll(['appUrl', 'zaloPhone', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['appUrl', 'zaloPhone', 'kind', 'productId', 'productTitle', 'note', 'status', 'createdAt', 'updatedAt']) &&
+        data.appUrl is string && data.appUrl.size() >= 8 && data.appUrl.size() <= 500 && data.appUrl.matches('^https?://.+') &&
+        data.zaloPhone is string && data.zaloPhone.size() >= 3 && data.zaloPhone.size() <= 300 &&
+        (!('kind' in data) || data.kind in ['submit', 'claim']) &&
+        (!('productId' in data) || (data.productId is string && isValidId(data.productId))) &&
+        (!('productTitle' in data) || (data.productTitle is string && data.productTitle.size() <= 80)) &&
+        (!('note' in data) || (data.note is string && data.note.size() <= 500)) &&
+        data.status in ['pending', 'approved', 'rejected'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // --- Startup Health Check Sentinel ---
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // --- Admins RBAC Marker ---
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && isSignedIn() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow write: if false;
+    }
+
+    // --- Public Categories (Admin-managed) ---
+    match /categories/{categoryId} {
+      allow get: if isValidId(categoryId);
+      allow list: if true;
+      allow create: if isVerified() &&
+        isValidId(categoryId) &&
+        isValidCategory(incoming()) &&
+        incoming().createdAt == request.time &&
+        isAdmin();
+      allow update: if isVerified() &&
+        isValidId(categoryId) &&
+        isValidCategory(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'type', 'order', 'iconEmoji', 'bgImage', 'genres']) &&
+        isAdmin();
+      allow delete: if isVerified() && isValidId(categoryId) && isAdmin();
+    }
+
+    // --- Public Showcase Products ---
+    match /products/{productId} {
+      allow get: if isValidId(productId);
+      allow list: if true;
+
+      allow create: if isVerified() &&
+        isValidId(productId) &&
+        isValidProduct(incoming()) &&
+        incoming().visitCount == 0 &&
+        incoming().lastVisitorId == '' &&
+        (!('likeCount' in incoming()) || incoming().likeCount == 0) &&
+        (!('ratingSum' in incoming()) || incoming().ratingSum == 0) &&
+        (!('ratingCount' in incoming()) || incoming().ratingCount == 0) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin() &&
+        exists(/databases/$(database)/documents/categories/$(incoming().categoryId));
+
+      allow update: if isValidId(productId) && isValidProduct(incoming()) && (
+        // Tier 1: Admin full curation update
+        (
+          isVerified() &&
+          isAdmin() &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'description', 'url', 'type', 'categoryId', 'genre', 'platforms',
+            'coverImage', 'screenshots', 'authorName',
+            'isPinned', 'pinStartAt', 'pinEndAt', 'pinKeepAfterExpiry',
+            'isDeleted', 'isPublishedToFeed', 'feedPublishedAt', 'updatedAt'
+          ]) &&
+          exists(/databases/$(database)/documents/categories/$(incoming().categoryId))
+        ) ||
+        // Tier 2: Public atomic unique-device visit increment (+1 once per deviceId)
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly(['visitCount', 'lastVisitorId', 'updatedAt']) &&
+          incoming().visitCount == existing().visitCount + 1 &&
+          incoming().updatedAt == request.time &&
+          isValidId(incoming().lastVisitorId) &&
+          !exists(/databases/$(database)/documents/products/$(productId)/visits/$(incoming().lastVisitorId)) &&
+          existsAfter(/databases/$(database)/documents/products/$(productId)/visits/$(incoming().lastVisitorId))
+        ) ||
+        // Tier 3: Public atomic unique-device like increment (+1 once per deviceId)
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly(['likeCount', 'lastLikerId', 'updatedAt']) &&
+          incoming().likeCount == (('likeCount' in existing() ? existing().likeCount : 0) + 1) &&
+          incoming().updatedAt == request.time &&
+          isValidId(incoming().lastLikerId) &&
+          !exists(/databases/$(database)/documents/products/$(productId)/likes/$(incoming().lastLikerId)) &&
+          existsAfter(/databases/$(database)/documents/products/$(productId)/likes/$(incoming().lastLikerId))
+        ) ||
+        // Tier 4: Public atomic review rating aggregate increment
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly(['ratingSum', 'ratingCount', 'lastReviewerId', 'updatedAt']) &&
+          incoming().ratingCount == (('ratingCount' in existing() ? existing().ratingCount : 0) + 1) &&
+          incoming().updatedAt == request.time &&
+          isValidId(incoming().lastReviewerId) &&
+          !exists(/databases/$(database)/documents/products/$(productId)/reviews/$(incoming().lastReviewerId)) &&
+          existsAfter(/databases/$(database)/documents/products/$(productId)/reviews/$(incoming().lastReviewerId)) &&
+          incoming().ratingSum == (
+            ('ratingSum' in existing() ? existing().ratingSum : 0) +
+            getAfter(/databases/$(database)/documents/products/$(productId)/reviews/$(incoming().lastReviewerId)).data.rating
+          )
+        )
+      );
+
+      allow delete: if isVerified() && isValidId(productId) && isAdmin();
+
+      // --- Per-Device Unique Visit Subcollection ---
+      match /visits/{deviceId} {
+        allow get: if isValidId(productId) && isValidId(deviceId);
+        allow list: if isAdmin();
+        allow create: if isValidId(productId) &&
+          isValidId(deviceId) &&
+          isValidDeviceStamp(incoming(), deviceId) &&
+          exists(/databases/$(database)/documents/products/$(productId)) &&
+          !exists(/databases/$(database)/documents/products/$(productId)/visits/$(deviceId)) &&
+          getAfter(/databases/$(database)/documents/products/$(productId)).data.visitCount ==
+            get(/databases/$(database)/documents/products/$(productId)).data.visitCount + 1 &&
+          getAfter(/databases/$(database)/documents/products/$(productId)).data.lastVisitorId == deviceId;
+        allow update, delete: if false;
+      }
+
+      // --- Per-Device Unique Like Subcollection ---
+      match /likes/{deviceId} {
+        allow get: if isValidId(productId) && isValidId(deviceId);
+        allow list: if isAdmin();
+        allow create: if isValidId(productId) &&
+          isValidId(deviceId) &&
+          isValidDeviceStamp(incoming(), deviceId) &&
+          exists(/databases/$(database)/documents/products/$(productId)) &&
+          !exists(/databases/$(database)/documents/products/$(productId)/likes/$(deviceId)) &&
+          getAfter(/databases/$(database)/documents/products/$(productId)).data.likeCount ==
+            (('likeCount' in get(/databases/$(database)/documents/products/$(productId)).data ? get(/databases/$(database)/documents/products/$(productId)).data.likeCount : 0) + 1) &&
+          getAfter(/databases/$(database)/documents/products/$(productId)).data.lastLikerId == deviceId;
+        allow update, delete: if false;
+      }
+
+      // --- Public Comments & Star Ratings Subcollection ---
+      match /reviews/{reviewId} {
+        allow get: if isValidId(productId) && isValidId(reviewId);
+        allow list: if true;
+        allow create: if isValidId(productId) &&
+          isValidId(reviewId) &&
+          isValidReview(incoming()) &&
+          exists(/databases/$(database)/documents/products/$(productId)) &&
+          !exists(/databases/$(database)/documents/products/$(productId)/reviews/$(reviewId)) &&
+          getAfter(/databases/$(database)/documents/products/$(productId)).data.ratingCount ==
+            (('ratingCount' in get(/databases/$(database)/documents/products/$(productId)).data ? get(/databases/$(database)/documents/products/$(productId)).data.ratingCount : 0) + 1) &&
+          getAfter(/databases/$(database)/documents/products/$(productId)).data.lastReviewerId == reviewId;
+        allow update: if false;
+        allow delete: if isVerified() && isValidId(productId) && isValidId(reviewId) && isAdmin();
+      }
+    }
+
+    // --- Community Submissions (Link + Zalo phone PII) ---
+    match /submissions/{submissionId} {
+      allow get: if isValidId(submissionId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(submissionId) &&
+        isValidSubmission(incoming()) &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() &&
+        isValidId(submissionId) &&
+        isValidSubmission(incoming()) &&
+        isAdmin() &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(submissionId) && isAdmin();
+    }
+  }
+}
