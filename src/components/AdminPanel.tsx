@@ -7,7 +7,9 @@ import {
   deleteProduct,
   deleteSubmission,
   fetchLinkMetadata,
+  fetchProductMedia,
   fetchSubmissions,
+  migrateProductMediaToSubcollection,
   moveProductToTrash,
   publishProductToFeed,
   restoreProductFromTrash,
@@ -30,6 +32,7 @@ import {
   PLATFORM_OPTIONS,
   PlatformType,
   ProductDoc,
+  productHasInlineHeavyMedia,
   ProductType,
   SCHEMA_LIMITS,
   SubmissionDoc,
@@ -158,6 +161,9 @@ export function AdminPanel({
 
   // --- SHARED STATUS ---
   const [busy, setBusy] = useState(false);
+  const [loadingMedia, setLoadingMedia] = useState(false);
+  const [migrating, setMigrating] = useState(false);
+  const [migrateProgress, setMigrateProgress] = useState<{ done: number; total: number } | null>(null);
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
   const lastAutoFetchedRef = useRef('');
@@ -225,6 +231,10 @@ export function AdminPanel({
   const pendingReqCount = useMemo(
     () => submissions.filter((s) => s.status === 'pending').length,
     [submissions],
+  );
+  const legacyMediaCount = useMemo(
+    () => products.filter((p) => productHasInlineHeavyMedia(p)).length,
+    [products],
   );
 
   const selectedCategory = useMemo(
@@ -369,6 +379,47 @@ export function AdminPanel({
     setSelectedGenre(p.genre ?? '');
     setPublishFirstPost(p.isPublishedToFeed !== false);
     setView('add');
+
+    if (p.hasMedia && (p.screenshots.length === 0 || !p.coverImage)) {
+      setLoadingMedia(true);
+      fetchProductMedia(p.id)
+        .then((media) => {
+          if (!p.coverImage && media.coverImage) {
+            setSquareCover(media.coverImage);
+            setFetchedCover(media.coverImage);
+          }
+          if (p.screenshots.length === 0 && media.screenshots.length > 0) {
+            setScreenshots(media.screenshots);
+          }
+        })
+        .finally(() => {
+          setLoadingMedia(false);
+        });
+    } else {
+      setLoadingMedia(false);
+    }
+  }
+
+  async function handleMigrateMedia() {
+    if (migrating || legacyMediaCount === 0) return;
+    setMigrating(true);
+    setMigrateProgress({ done: 0, total: legacyMediaCount });
+    setFeedback(null);
+    try {
+      const res = await migrateProductMediaToSubcollection(products, (done, total) => {
+        setMigrateProgress({ done, total });
+      });
+      await onRefreshCatalog();
+      setFeedback({
+        kind: 'ok',
+        text: `Đã tách ảnh nhẹ xong cho ${res.migrated} ứng dụng! Từ giờ lượt đọc trang chủ giảm khoảng 100 lần.`,
+      });
+    } catch (err) {
+      setFeedback({ kind: 'err', text: parseError(err) });
+    } finally {
+      setMigrating(false);
+      setMigrateProgress(null);
+    }
   }
 
   async function handleUploadSquareCover(e: React.ChangeEvent<HTMLInputElement>) {
@@ -806,6 +857,34 @@ export function AdminPanel({
                 </div>
                 <SolidChevronRightIcon className="w-5 h-5 text-[#6B7280] shrink-0" />
               </button>
+
+              {/* One-tap Firestore quota optimizer: decouples heavy base64 images from main product docs */}
+              <div className="p-4 rounded-3xl bg-[#14161C] flex items-center gap-3">
+                <div className="min-w-0 flex-1">
+                  <div className="text-[14px] font-bold text-white leading-tight">
+                    Tối ưu lượt đọc Firebase
+                  </div>
+                  <div className="text-xs text-[#8E95A2] mt-1">
+                    {migrating && migrateProgress
+                      ? `Đang tách ảnh ${migrateProgress.done}/${migrateProgress.total}...`
+                      : legacyMediaCount > 0
+                        ? `Còn ${legacyMediaCount} app chứa ảnh nặng trong bản ghi chính.`
+                        : 'Tất cả app đã được tối ưu nhẹ nhất.'}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleMigrateMedia()}
+                  disabled={migrating || legacyMediaCount === 0}
+                  className="shrink-0 min-h-[40px] px-4 rounded-xl bg-[#2563EB] hover:bg-[#3B82F6] text-xs font-semibold text-white disabled:opacity-40 transition-colors"
+                >
+                  {migrating
+                    ? 'Đang tách...'
+                    : legacyMediaCount > 0
+                      ? 'Tách ảnh ngay'
+                      : 'Đã tối ưu'}
+                </button>
+              </div>
 
               <div className="p-4 rounded-3xl bg-[#14161C] space-y-3">
                 <img
@@ -1270,10 +1349,16 @@ export function AdminPanel({
               {/* Primary Submit Button */}
               <button
                 type="submit"
-                disabled={busy}
+                disabled={busy || loadingMedia}
                 className="w-full min-h-[52px] rounded-2xl bg-[#2563EB] hover:bg-[#3B82F6] text-white text-[15px] font-bold disabled:opacity-50 transition-colors"
               >
-                {busy ? 'Đang lưu...' : editingId ? 'Lưu thay đổi' : 'Đăng lên store'}
+                {loadingMedia
+                  ? 'Đang tải ảnh cũ...'
+                  : busy
+                    ? 'Đang lưu...'
+                    : editingId
+                      ? 'Lưu thay đổi'
+                      : 'Đăng lên store'}
               </button>
 
               {/* Edit mode extras: Auto-post to Discover & Move to Trash */}

@@ -8,6 +8,7 @@ import {
   ProductType,
 } from '../types';
 import { useLiveAppMeta } from '../lib/liveMeta';
+import { useProductMedia } from '../lib/useProductMedia';
 import {
   CategorySolidIcon,
   getCategoryBannerGradient,
@@ -104,8 +105,13 @@ interface PinnedCard99Props {
 export function PinnedCard99({ product, categoryName, onOpen, onVisit }: PinnedCard99Props) {
   const [imgFailed, setImgFailed] = useState(false);
   const live = useLiveAppMeta(product.url, product.title);
-  const showImage = Boolean(product.coverImage) && !imgFailed;
+  const media = useProductMedia(product);
+  const showImage = Boolean(media.coverImage) && !imgFailed;
   const subLabel = product.genre || categoryName;
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [media.coverImage]);
 
   return (
     <div
@@ -122,7 +128,7 @@ export function PinnedCard99({ product, categoryName, onOpen, onVisit }: PinnedC
     >
       {showImage ? (
         <img
-          src={product.coverImage}
+          src={media.coverImage}
           alt={live.title}
           referrerPolicy="no-referrer"
           onError={() => setImgFailed(true)}
@@ -280,11 +286,17 @@ export function DiscoverPostCard({
   const [expanded, setExpanded] = useState(false);
   const [copied, setCopied] = useState(false);
   const live = useLiveAppMeta(product.url, product.title);
+  const media = useProductMedia(product);
   const subLabel = product.genre || categoryName;
 
   const timeLabel = formatSmartTimestamp(product.feedPublishedAt || product.createdAt);
   const hasLongDesc = product.description.length > 180 || product.description.split('\n').length > 4;
-  const gallery = product.screenshots.length > 0 ? product.screenshots : product.coverImage ? [product.coverImage] : [];
+  const gallery =
+    media.screenshots.length > 0
+      ? media.screenshots
+      : media.coverImage
+        ? [media.coverImage]
+        : [];
 
   async function handleShare() {
     const shareUrl = getProductShareUrl(product.id);
@@ -537,12 +549,13 @@ export function GameSearchCard({
   onPreviewImage,
 }: GameSearchCardProps) {
   const live = useLiveAppMeta(product.url, product.title);
+  const media = useProductMedia(product);
   const subLabel = product.genre || categoryName;
   const gallery =
-    product.screenshots.length > 0
-      ? product.screenshots
-      : product.coverImage
-        ? [product.coverImage]
+    media.screenshots.length > 0
+      ? media.screenshots
+      : media.coverImage
+        ? [media.coverImage]
         : [];
 
   return (

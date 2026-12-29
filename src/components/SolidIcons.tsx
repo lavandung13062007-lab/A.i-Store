@@ -6,8 +6,17 @@ interface IconProps {
   className?: string;
 }
 
-/** Brand Logo: App Store style vibrant blue rounded square with geometric white "A.i" mark */
+/** Brand Logo: App Store style vibrant blue rounded square with woven white "A.i" mark */
 export function BrandLogo({ className = 'w-12 h-12' }: IconProps) {
+  const uid = React.useId().replace(/:/g, '');
+  const bgId = `ai-bg-${uid}`;
+  const sheenId = `ai-sheen-${uid}`;
+  const depthId = `ai-depth-${uid}`;
+  const whiteId = `ai-white-${uid}`;
+  const shadowId = `ai-shadow-${uid}`;
+  const maskHId = `ai-mask-h-${uid}`;
+  const maskRId = `ai-mask-r-${uid}`;
+
   return (
     <svg
       viewBox="0 0 512 512"
@@ -16,19 +25,72 @@ export function BrandLogo({ className = 'w-12 h-12' }: IconProps) {
       aria-label="A.i Store"
     >
       <defs>
-        <linearGradient id="brand-ai-bg" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#1DA1FF" />
-          <stop offset="100%" stopColor="#0D5BEF" />
+        <linearGradient id={bgId} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#22C4FF" />
+          <stop offset="50%" stopColor="#1486FC" />
+          <stop offset="100%" stopColor="#0A4EE4" />
         </linearGradient>
+        <radialGradient id={sheenId} cx="50%" cy="6%" r="65%">
+          <stop offset="0%" stopColor="#80E4FF" stopOpacity="0.42" />
+          <stop offset="68%" stopColor="#22C4FF" stopOpacity="0" />
+        </radialGradient>
+        <radialGradient id={depthId} cx="50%" cy="100%" r="70%">
+          <stop offset="0%" stopColor="#042B98" stopOpacity="0.34" />
+          <stop offset="72%" stopColor="#042B98" stopOpacity="0" />
+        </radialGradient>
+        <linearGradient id={whiteId} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#FFFFFF" />
+          <stop offset="100%" stopColor="#EAF3FF" />
+        </linearGradient>
+        <filter id={shadowId} x="-15%" y="-15%" width="130%" height="140%">
+          <feDropShadow dx="0" dy="9" stdDeviation="11" floodColor="#042882" floodOpacity="0.32" />
+        </filter>
+        <mask id={maskHId}>
+          <rect width="512" height="512" fill="white" />
+          <line x1="168" y1="146" x2="270" y2="342" stroke="black" strokeWidth="64" strokeLinecap="round" />
+        </mask>
+        <mask id={maskRId}>
+          <rect width="512" height="512" fill="white" />
+          <line x1="204" y1="146" x2="102" y2="342" stroke="black" strokeWidth="64" strokeLinecap="round" />
+        </mask>
       </defs>
-      <rect width="512" height="512" rx="112" fill="url(#brand-ai-bg)" />
-      <g transform="translate(6, 0)" fill="#FFFFFF" stroke="#FFFFFF" strokeLinecap="round">
-        <line x1="158" y1="152" x2="296" y2="366" strokeWidth="36" fill="none" />
-        <line x1="232" y1="152" x2="94" y2="366" strokeWidth="36" fill="none" />
-        <line x1="96" y1="306" x2="292" y2="306" strokeWidth="36" fill="none" />
-        <circle cx="346" cy="364" r="21" stroke="none" />
-        <line x1="406" y1="242" x2="406" y2="366" strokeWidth="36" fill="none" />
-        <circle cx="406" cy="182" r="22" stroke="none" />
+      <rect width="512" height="512" rx="116" fill={`url(#${bgId})`} />
+      <rect width="512" height="512" rx="116" fill={`url(#${sheenId})`} />
+      <rect width="512" height="512" rx="116" fill={`url(#${depthId})`} />
+      <rect
+        x="2"
+        y="2"
+        width="508"
+        height="508"
+        rx="114"
+        fill="none"
+        stroke="#FFFFFF"
+        strokeOpacity="0.18"
+        strokeWidth="4"
+      />
+      <g transform="translate(9, 12)" filter={`url(#${shadowId})`} strokeLinecap="round">
+        <line
+          x1="88"
+          y1="288"
+          x2="284"
+          y2="288"
+          stroke={`url(#${whiteId})`}
+          strokeWidth="42"
+          mask={`url(#${maskHId})`}
+        />
+        <line
+          x1="168"
+          y1="146"
+          x2="270"
+          y2="342"
+          stroke={`url(#${whiteId})`}
+          strokeWidth="42"
+          mask={`url(#${maskRId})`}
+        />
+        <line x1="204" y1="146" x2="102" y2="342" stroke={`url(#${whiteId})`} strokeWidth="42" />
+        <circle cx="342" cy="342" r="22" fill={`url(#${whiteId})`} />
+        <line x1="406" y1="240" x2="406" y2="342" stroke={`url(#${whiteId})`} strokeWidth="42" />
+        <circle cx="406" cy="178" r="22.5" fill={`url(#${whiteId})`} />
       </g>
     </svg>
   );

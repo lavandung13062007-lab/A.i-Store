@@ -28,7 +28,6 @@ import {
   fetchCategoriesCached,
   fetchProducts,
   fetchProductsCached,
-  hasDeviceLiked,
   recordUniqueLike,
   recordUniqueVisit,
 } from './lib/dataService';
@@ -39,17 +38,51 @@ import {
   formatTodayLabel,
   isGamesCategory,
   isProductActivelyPinned,
+  isQuotaExceededError,
   NavTab,
   ProductDoc,
 } from './types';
+
+const LIKED_IDS_STORAGE_KEY = 'aistore_liked_ids';
+const CATALOG_LAST_SYNC_KEY = 'aistore_catalog_last_sync';
+const CATALOG_REFRESH_TTL_MS = 5 * 60 * 1000;
+
+function readStoredLikes(): Record<string, boolean> {
+  try {
+    const raw = window.localStorage.getItem(LIKED_IDS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, boolean>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function readLastCatalogSync(): number {
+  try {
+    const val = Number(window.localStorage.getItem(CATALOG_LAST_SYNC_KEY) ?? '0');
+    return Number.isFinite(val) && val > 0 ? val : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeLastCatalogSync(ts: number) {
+  try {
+    window.localStorage.setItem(CATALOG_LAST_SYNC_KEY, String(ts));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 function ShowcaseApp() {
   const [tab, setTab] = useState<NavTab>('home');
   const [categories, setCategories] = useState<CategoryDoc[]>([]);
   const [products, setProducts] = useState<ProductDoc[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<'quota' | 'generic' | null>(null);
 
-  const [likedIds, setLikedIds] = useState<Record<string, boolean>>({});
+  const [likedIds, setLikedIds] = useState<Record<string, boolean>>(() => readStoredLikes());
   const [searchQuery, setSearchQuery] = useState('');
   const [discoverSearch, setDiscoverSearch] = useState('');
   const [gameSearch, setGameSearch] = useState('');
@@ -78,12 +111,15 @@ function ShowcaseApp() {
   }, []);
 
   const loadCatalog = useCallback(async () => {
+    setLoadError(null);
     try {
       const [cats, prods] = await Promise.all([fetchCategories(), fetchProducts()]);
       setCategories(cats);
       setProducts(prods);
+      writeLastCatalogSync(Date.now());
     } catch (err) {
       console.error('Failed to load catalog:', err);
+      setLoadError(isQuotaExceededError(err) ? 'quota' : 'generic');
     } finally {
       setLoading(false);
     }
@@ -91,19 +127,22 @@ function ShowcaseApp() {
 
   useEffect(() => {
     let active = true;
-    // Render cached IndexedDB catalog instantly on repeat visits, then refresh live data
-    Promise.all([fetchCategoriesCached(), fetchProductsCached()])
-      .then(([cachedCats, cachedProds]) => {
+    // Render cached IndexedDB catalog instantly on repeat visits; only hit Firestore if cache is empty or stale (>5 min)
+    Promise.all([fetchCategoriesCached(), fetchProductsCached()]).then(
+      ([cachedCats, cachedProds]) => {
         if (!active) return;
-        if (cachedCats.length > 0 || cachedProds.length > 0) {
+        const hasCache = cachedCats.length > 0 || cachedProds.length > 0;
+        if (hasCache) {
           setCategories(cachedCats);
           setProducts(cachedProds);
           setLoading(false);
         }
-      })
-      .finally(() => {
-        if (active) void loadCatalog();
-      });
+        const isStale = Date.now() - readLastCatalogSync() >= CATALOG_REFRESH_TTL_MS;
+        if (!hasCache || isStale) {
+          void loadCatalog();
+        }
+      },
+    );
     return () => {
       active = false;
     };
@@ -120,27 +159,6 @@ function ShowcaseApp() {
       setFocusReviews(false);
     }
   }, [loading, products]);
-
-  // Check liked state when visiting Discover tab
-  useEffect(() => {
-    if (tab !== 'discover' || products.length === 0) return;
-    let active = true;
-    const toCheck = products.slice(0, 30).filter((p) => likedIds[p.id] === undefined);
-    if (toCheck.length === 0) return;
-    Promise.all(
-      toCheck.map(async (p) => [p.id, await hasDeviceLiked(p.id)] as const),
-    ).then((pairs) => {
-      if (!active) return;
-      setLikedIds((prev) => {
-        const next = { ...prev };
-        for (const [id, liked] of pairs) next[id] = liked;
-        return next;
-      });
-    });
-    return () => {
-      active = false;
-    };
-  }, [tab, products, likedIds]);
 
   const categoryNameMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -341,7 +359,15 @@ function ShowcaseApp() {
 
   async function handleLike(product: ProductDoc) {
     if (likedIds[product.id]) return;
-    setLikedIds((prev) => ({ ...prev, [product.id]: true }));
+    setLikedIds((prev) => {
+      const next = { ...prev, [product.id]: true };
+      try {
+        window.localStorage.setItem(LIKED_IDS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
     const counted = await recordUniqueLike(product.id);
     if (counted) {
       setProducts((prev) =>
@@ -421,6 +447,32 @@ function ShowcaseApp() {
                     </div>
                   ))}
                 </div>
+              </div>
+            )}
+
+            {/* Friendly error / daily quota banner when no cached data is available */}
+            {!loading && products.length === 0 && loadError && (
+              <div className="p-6 rounded-3xl bg-[#14161C] text-center space-y-3">
+                <div className="text-[16px] font-bold text-white">
+                  {loadError === 'quota'
+                    ? 'Dữ liệu đang tạm quá tải hôm nay'
+                    : 'Không thể tải dữ liệu lúc này'}
+                </div>
+                <p className="text-[13px] text-[#8E95A2] leading-relaxed">
+                  {loadError === 'quota'
+                    ? 'Kho dữ liệu miễn phí đã chạm giới hạn đọc trong ngày. Vui lòng quay lại sau nhé.'
+                    : 'Kết nối tạm thời gián đoạn, bạn thử tải lại sau ít phút nhé.'}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLoading(true);
+                    void loadCatalog();
+                  }}
+                  className="inline-flex items-center justify-center min-h-[42px] px-6 rounded-full bg-[#2563EB] hover:bg-[#3B82F6] text-white text-[13px] font-semibold transition-colors active:scale-95"
+                >
+                  Thử lại
+                </button>
               </div>
             )}
 

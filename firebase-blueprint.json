@@ -38,7 +38,8 @@
         "genre": { "type": "string", "maxLength": 40 },
         "platforms": { "type": "array", "description": "Supported platforms: desktop, mobile, tablet (max 3)." },
         "coverImage": { "type": "string", "maxLength": 200000 },
-        "screenshots": { "type": "array", "description": "Up to 10 vertical 9:16 screenshot images." },
+        "screenshots": { "type": "array", "description": "Up to 10 vertical 9:16 screenshot images (legacy inline; new docs store empty array and use media/gallery subcollection)." },
+        "hasMedia": { "type": "boolean", "description": "True when heavy coverImage/screenshots are stored lazily in media/gallery." },
         "authorName": { "type": "string", "maxLength": 60 },
         "isPinned": { "type": "boolean" },
         "pinStartAt": { "type": "integer", "description": "Scheduled pin start epoch ms (0 = immediate)." },
@@ -62,6 +63,17 @@
         "coverImage", "authorName", "isPinned", "visitCount",
         "lastVisitorId", "createdAt", "updatedAt"
       ]
+    },
+    "ProductMedia": {
+      "title": "ProductMedia",
+      "description": "Lazy-loaded heavy base64 cover image and screenshots separated from the main product doc to minimize Firestore read units.",
+      "type": "object",
+      "properties": {
+        "coverImage": { "type": "string", "maxLength": 200000 },
+        "screenshots": { "type": "array", "description": "Up to 10 vertical 9:16 screenshot images." },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["coverImage", "screenshots", "updatedAt"]
     },
     "Visit": {
       "title": "Visit",
@@ -126,6 +138,10 @@
     "/products/{productId}": {
       "schema": { "$ref": "#/entities/Product" },
       "description": "Publicly readable vibe-coding apps and games curated by admin."
+    },
+    "/products/{productId}/media/{mediaId}": {
+      "schema": { "$ref": "#/entities/ProductMedia" },
+      "description": "Lazy-loaded media subcollection (gallery doc) storing heavy base64 cover/screenshots separately from list reads."
     },
     "/products/{productId}/visits/{deviceId}": {
       "schema": { "$ref": "#/entities/Visit" },

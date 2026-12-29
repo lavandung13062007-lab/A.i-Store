@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { deleteReview, fetchReviews, submitOwnerClaim, submitReview } from '../lib/dataService';
 import { useLiveAppMeta } from '../lib/liveMeta';
+import { useProductMedia } from '../lib/useProductMedia';
 import {
   formatSmartTimestamp,
   getAverageRating,
@@ -53,6 +54,7 @@ export function ProductDetailSheet({
   onSelectProduct,
 }: ProductDetailSheetProps) {
   const live = useLiveAppMeta(product?.url ?? '', product?.title ?? '');
+  const media = useProductMedia(product);
   const [expanded, setExpanded] = useState(false);
   const [reviews, setReviews] = useState<ReviewDoc[]>([]);
   const [loadingReviews, setLoadingReviews] = useState(false);
@@ -129,10 +131,10 @@ export function ProductDetailSheet({
 
   const avgRating = getAverageRating(product);
   const gallery =
-    product.screenshots.length > 0
-      ? product.screenshots
-      : product.coverImage
-        ? [product.coverImage]
+    media.screenshots.length > 0
+      ? media.screenshots
+      : media.coverImage
+        ? [media.coverImage]
         : [];
   const hasLongDesc =
     product.description.length > 220 || product.description.split('\n').length > 4;

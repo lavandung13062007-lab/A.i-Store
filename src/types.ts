@@ -79,6 +79,7 @@ export interface ProductDoc {
   platforms: PlatformType[];
   coverImage: string;
   screenshots: string[];
+  hasMedia?: boolean;
   authorName: string;
   isPinned: boolean;
   pinStartAt: number;
@@ -95,6 +96,12 @@ export interface ProductDoc {
   ratingCount: number;
   lastReviewerId: string;
   createdAt?: number;
+  updatedAt?: number;
+}
+
+export interface ProductMediaDoc {
+  coverImage: string;
+  screenshots: string[];
   updatedAt?: number;
 }
 
@@ -304,4 +311,24 @@ export function getProductShareUrl(productId: string): string {
   url.hash = '';
   url.searchParams.set('app', productId);
   return url.toString();
+}
+
+export function isBase64DataImage(val: string): boolean {
+  return val.startsWith('data:image/');
+}
+
+/** True when a product still stores heavy base64 images inline on its main Firestore doc */
+export function productHasInlineHeavyMedia(p: Pick<ProductDoc, 'coverImage' | 'screenshots'>): boolean {
+  return isBase64DataImage(p.coverImage) || p.screenshots.length > 0;
+}
+
+/** Detects Firestore daily quota / HTTP 429 exhaustion errors */
+export function isQuotaExceededError(err: unknown): boolean {
+  const msg =
+    err instanceof Error
+      ? err.message
+      : typeof err === 'string'
+        ? err
+        : String(err ?? '');
+  return /quota (limit )?exceeded|resource[_-]exhausted|429/i.test(msg);
 }

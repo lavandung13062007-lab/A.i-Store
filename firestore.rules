@@ -81,7 +81,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'title', 'description', 'url', 'type', 'categoryId', 'genre',
-          'platforms', 'coverImage', 'screenshots', 'authorName',
+          'platforms', 'coverImage', 'screenshots', 'hasMedia', 'authorName',
           'isPinned', 'pinStartAt', 'pinEndAt', 'pinKeepAfterExpiry',
           'isDeleted', 'isPublishedToFeed', 'feedPublishedAt',
           'visitCount', 'lastVisitorId',
@@ -98,6 +98,7 @@ service cloud.firestore {
         (!('platforms' in data) || isValidPlatforms(data.platforms)) &&
         isValidImageString(data.coverImage, 200000) &&
         (!('screenshots' in data) || isValidScreenshots(data.screenshots)) &&
+        (!('hasMedia' in data) || data.hasMedia is bool) &&
         data.authorName is string && data.authorName.size() <= 60 &&
         data.isPinned is bool &&
         (!('pinStartAt' in data) || (data.pinStartAt is int && data.pinStartAt >= 0)) &&
@@ -116,6 +117,15 @@ service cloud.firestore {
         (!('lastReviewerId' in data) || (data.lastReviewerId is string && data.lastReviewerId.size() <= 64 && (data.lastReviewerId == '' || isValidId(data.lastReviewerId)))) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
+    }
+
+    function isValidProductMedia(data) {
+      return data.keys().hasAll(['coverImage', 'screenshots', 'updatedAt']) &&
+        data.keys().hasOnly(['coverImage', 'screenshots', 'updatedAt']) &&
+        isValidImageString(data.coverImage, 200000) &&
+        isValidScreenshots(data.screenshots) &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
     }
 
     function isValidDeviceStamp(data, deviceId) {
@@ -210,7 +220,7 @@ service cloud.firestore {
           incoming().updatedAt == request.time &&
           incoming().diff(existing()).affectedKeys().hasOnly([
             'title', 'description', 'url', 'type', 'categoryId', 'genre', 'platforms',
-            'coverImage', 'screenshots', 'authorName',
+            'coverImage', 'screenshots', 'hasMedia', 'authorName',
             'isPinned', 'pinStartAt', 'pinEndAt', 'pinKeepAfterExpiry',
             'isDeleted', 'isPublishedToFeed', 'feedPublishedAt', 'updatedAt'
           ]) &&
@@ -250,6 +260,19 @@ service cloud.firestore {
       );
 
       allow delete: if isVerified() && isValidId(productId) && isAdmin();
+
+      // --- Lazy Media Subcollection (keeps main product docs tiny) ---
+      match /media/{mediaId} {
+        allow get: if isValidId(productId) && isValidId(mediaId);
+        allow list: if false;
+        allow create, update: if isVerified() &&
+          isValidId(productId) &&
+          isValidId(mediaId) &&
+          isValidProductMedia(incoming()) &&
+          isAdmin() &&
+          exists(/databases/$(database)/documents/products/$(productId));
+        allow delete: if isVerified() && isValidId(productId) && isValidId(mediaId) && isAdmin();
+      }
 
       // --- Per-Device Unique Visit Subcollection ---
       match /visits/{deviceId} {

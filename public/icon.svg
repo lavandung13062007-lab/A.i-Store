@@ -1,17 +1,66 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
   <defs>
-    <linearGradient id="vs-bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#1DA1FF" />
-      <stop offset="100%" stop-color="#0D5BEF" />
+    <!-- Signature luminous sky-to-cobalt vertical gradient -->
+    <linearGradient id="ai-bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#22C4FF" />
+      <stop offset="50%" stop-color="#1486FC" />
+      <stop offset="100%" stop-color="#0A4EE4" />
     </linearGradient>
+
+    <!-- Optical top highlight sheen -->
+    <radialGradient id="ai-sheen" cx="50%" cy="6%" r="65%">
+      <stop offset="0%" stop-color="#80E4FF" stop-opacity="0.42" />
+      <stop offset="68%" stop-color="#22C4FF" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Subtle bottom depth vignette -->
+    <radialGradient id="ai-depth" cx="50%" cy="100%" r="70%">
+      <stop offset="0%" stop-color="#042B98" stop-opacity="0.34" />
+      <stop offset="72%" stop-color="#042B98" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Crisp top-lit white glyph gradient -->
+    <linearGradient id="ai-white" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="100%" stop-color="#EAF3FF" />
+    </linearGradient>
+
+    <!-- Soft ambient shadow beneath the floating A.i mark -->
+    <filter id="ai-shadow" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="9" stdDeviation="11" flood-color="#042882" flood-opacity="0.32" />
+    </filter>
+
+    <!-- True transparent cutout mask for woven App Store 3-bar A -->
+    <mask id="ai-bar-h-mask">
+      <rect width="512" height="512" fill="white" />
+      <!-- Cut gap where right diagonal leg (\) passes in front of crossbar -->
+      <line x1="168" y1="146" x2="270" y2="342" stroke="black" stroke-width="64" stroke-linecap="round" />
+    </mask>
+    <mask id="ai-leg-r-mask">
+      <rect width="512" height="512" fill="white" />
+      <!-- Cut gap where left diagonal leg (/) crosses over at top apex -->
+      <line x1="204" y1="146" x2="102" y2="342" stroke="black" stroke-width="64" stroke-linecap="round" />
+    </mask>
   </defs>
-  <rect width="512" height="512" rx="112" fill="url(#vs-bg)" />
-  <g transform="translate(6, 0)" fill="#FFFFFF" stroke="#FFFFFF" stroke-linecap="round">
-    <line x1="158" y1="152" x2="296" y2="366" stroke-width="36" fill="none" />
-    <line x1="232" y1="152" x2="94" y2="366" stroke-width="36" fill="none" />
-    <line x1="96" y1="306" x2="292" y2="306" stroke-width="36" fill="none" />
-    <circle cx="346" cy="364" r="21" stroke="none" />
-    <line x1="406" y1="242" x2="406" y2="366" stroke-width="36" fill="none" />
-    <circle cx="406" cy="182" r="22" stroke="none" />
+
+  <!-- Rounded squircle tile -->
+  <rect width="512" height="512" rx="116" fill="url(#ai-bg)" />
+  <rect width="512" height="512" rx="116" fill="url(#ai-sheen)" />
+  <rect width="512" height="512" rx="116" fill="url(#ai-depth)" />
+  <rect x="2" y="2" width="508" height="508" rx="114" fill="none" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="4" />
+
+  <!-- Optically centered A.i glyph -->
+  <g transform="translate(9, 12)" filter="url(#ai-shadow)" stroke-linecap="round">
+    <!-- Horizontal crossbar (cut cleanly behind right diagonal leg) -->
+    <line x1="88" y1="288" x2="284" y2="288" stroke="url(#ai-white)" stroke-width="42" mask="url(#ai-bar-h-mask)" />
+    <!-- Right diagonal leg (cut cleanly behind left diagonal leg at apex) -->
+    <line x1="168" y1="146" x2="270" y2="342" stroke="url(#ai-white)" stroke-width="42" mask="url(#ai-leg-r-mask)" />
+    <!-- Front left diagonal leg -->
+    <line x1="204" y1="146" x2="102" y2="342" stroke="url(#ai-white)" stroke-width="42" />
+    <!-- Period dot aligned on baseline -->
+    <circle cx="342" cy="342" r="22" fill="url(#ai-white)" />
+    <!-- Balanced short lowercase 'i' -->
+    <line x1="406" y1="240" x2="406" y2="342" stroke="url(#ai-white)" stroke-width="42" />
+    <circle cx="406" cy="178" r="22.5" fill="url(#ai-white)" />
   </g>
 </svg>

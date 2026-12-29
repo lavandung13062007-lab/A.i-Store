@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromCache,
   getDocs,
   getDocsFromCache,
   increment,
@@ -21,10 +22,13 @@ import {
   DEFAULT_PLATFORMS,
   generateDocId,
   ID_PATTERN,
+  isBase64DataImage,
   isValidImageValue,
   normalizeUrl,
   PlatformType,
   ProductDoc,
+  productHasInlineHeavyMedia,
+  ProductMediaDoc,
   ProductType,
   ReviewDoc,
   SCHEMA_LIMITS,
@@ -100,6 +104,7 @@ function mapProductDoc(d: { id: string; data: () => Record<string, unknown> }): 
           .filter((s): s is string => typeof s === 'string')
           .slice(0, SCHEMA_LIMITS.MAX_SCREENSHOTS)
       : [],
+    hasMedia: Boolean(data.hasMedia),
     authorName: String(data.authorName ?? ''),
     isPinned: Boolean(data.isPinned),
     pinStartAt: typeof data.pinStartAt === 'number' ? data.pinStartAt : 0,
@@ -162,6 +167,69 @@ export async function fetchProducts(): Promise<ProductDoc[]> {
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
+}
+
+const mediaMemoryCache = new Map<string, ProductMediaDoc>();
+const mediaInFlight = new Map<string, Promise<ProductMediaDoc>>();
+
+function parseProductMediaData(data: Record<string, unknown> | undefined): ProductMediaDoc {
+  if (!data) return { coverImage: '', screenshots: [] };
+  return {
+    coverImage: typeof data.coverImage === 'string' ? data.coverImage : '',
+    screenshots: Array.isArray(data.screenshots)
+      ? data.screenshots
+          .filter((s): s is string => typeof s === 'string')
+          .slice(0, SCHEMA_LIMITS.MAX_SCREENSHOTS)
+      : [],
+    updatedAt: toMillis(data.updatedAt),
+  };
+}
+
+export function getCachedProductMediaSync(productId: string): ProductMediaDoc | null {
+  return mediaMemoryCache.get(productId) ?? null;
+}
+
+export async function fetchProductMedia(productId: string): Promise<ProductMediaDoc> {
+  if (!ID_PATTERN.test(productId)) return { coverImage: '', screenshots: [] };
+  const mem = mediaMemoryCache.get(productId);
+  if (mem) return mem;
+
+  const existing = mediaInFlight.get(productId);
+  if (existing) return existing;
+
+  const task = (async () => {
+    const ref = doc(db, 'products', productId, 'media', 'gallery');
+    try {
+      // Prefer persistent IndexedDB cache first so repeat views cost 0 Firestore read units
+      const cached = await getDocFromCache(ref).catch(() => null);
+      if (cached && cached.exists()) {
+        const parsed = parseProductMediaData(cached.data() as Record<string, unknown>);
+        mediaMemoryCache.set(productId, parsed);
+        return parsed;
+      }
+      const snap = await getDoc(ref);
+      const parsed = snap.exists()
+        ? parseProductMediaData(snap.data() as Record<string, unknown>)
+        : { coverImage: '', screenshots: [] };
+      mediaMemoryCache.set(productId, parsed);
+      return parsed;
+    } catch {
+      return { coverImage: '', screenshots: [] };
+    } finally {
+      mediaInFlight.delete(productId);
+    }
+  })();
+
+  mediaInFlight.set(productId, task);
+  return task;
+}
+
+function splitProductMedia(coverImage: string, screenshots: string[]) {
+  const isCoverHeavy = isBase64DataImage(coverImage);
+  const inlineCoverImage = isCoverHeavy ? '' : coverImage;
+  const mediaCoverImage = isCoverHeavy ? coverImage : '';
+  const hasMedia = isCoverHeavy || screenshots.length > 0;
+  return { inlineCoverImage, mediaCoverImage, hasMedia };
 }
 
 export async function recordUniqueVisit(productId: string): Promise<boolean> {
@@ -621,9 +689,16 @@ export async function createProduct(input: ProductInput): Promise<string> {
   const id = generateDocId('prod');
   const path = `products/${id}`;
   const publishNow = input.isPublishedToFeed !== false;
+  const { inlineCoverImage, mediaCoverImage, hasMedia } = splitProductMedia(
+    clean.coverImage,
+    clean.screenshots,
+  );
   try {
     await setDoc(doc(db, 'products', id), {
       ...clean,
+      coverImage: inlineCoverImage,
+      screenshots: [],
+      hasMedia,
       pinStartAt: 0,
       pinEndAt: 0,
       pinKeepAfterExpiry: true,
@@ -640,6 +715,18 @@ export async function createProduct(input: ProductInput): Promise<string> {
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+    if (hasMedia) {
+      await setDoc(doc(db, 'products', id, 'media', 'gallery'), {
+        coverImage: mediaCoverImage,
+        screenshots: clean.screenshots,
+        updatedAt: serverTimestamp(),
+      });
+      mediaMemoryCache.set(id, {
+        coverImage: mediaCoverImage,
+        screenshots: clean.screenshots,
+        updatedAt: Date.now(),
+      });
+    }
     return id;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
@@ -649,15 +736,39 @@ export async function createProduct(input: ProductInput): Promise<string> {
 export async function updateProduct(productId: string, input: ProductInput): Promise<void> {
   const clean = sanitizeProductInput(input);
   const path = `products/${productId}`;
+  const { inlineCoverImage, mediaCoverImage, hasMedia } = splitProductMedia(
+    clean.coverImage,
+    clean.screenshots,
+  );
   try {
     const payload: Record<string, unknown> = {
       ...clean,
+      coverImage: inlineCoverImage,
+      screenshots: [],
+      hasMedia,
       updatedAt: serverTimestamp(),
     };
     if (typeof input.isPublishedToFeed === 'boolean') {
       payload.isPublishedToFeed = input.isPublishedToFeed;
     }
     await updateDoc(doc(db, 'products', productId), payload);
+
+    const mediaRef = doc(db, 'products', productId, 'media', 'gallery');
+    if (hasMedia) {
+      await setDoc(mediaRef, {
+        coverImage: mediaCoverImage,
+        screenshots: clean.screenshots,
+        updatedAt: serverTimestamp(),
+      });
+      mediaMemoryCache.set(productId, {
+        coverImage: mediaCoverImage,
+        screenshots: clean.screenshots,
+        updatedAt: Date.now(),
+      });
+    } else {
+      await deleteDoc(mediaRef).catch(() => undefined);
+      mediaMemoryCache.delete(productId);
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -739,10 +850,25 @@ export async function pinProductWithCover(
     throw new Error('Ảnh 9:9 không hợp lệ hoặc quá nặng.');
   }
   const path = `products/${productId}`;
+  const isHeavy = isBase64DataImage(coverImage);
   try {
+    if (isHeavy) {
+      const existing = await fetchProductMedia(productId);
+      await setDoc(doc(db, 'products', productId, 'media', 'gallery'), {
+        coverImage,
+        screenshots: existing.screenshots,
+        updatedAt: serverTimestamp(),
+      });
+      mediaMemoryCache.set(productId, {
+        coverImage,
+        screenshots: existing.screenshots,
+        updatedAt: Date.now(),
+      });
+    }
     await updateDoc(doc(db, 'products', productId), {
       isPinned: true,
-      coverImage,
+      coverImage: isHeavy ? '' : coverImage,
+      ...(isHeavy ? { hasMedia: true } : {}),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -765,10 +891,52 @@ export async function toggleProductPin(productId: string, isPinned: boolean): Pr
 export async function deleteProduct(productId: string): Promise<void> {
   const path = `products/${productId}`;
   try {
+    await deleteDoc(doc(db, 'products', productId, 'media', 'gallery')).catch(() => undefined);
+    mediaMemoryCache.delete(productId);
     await deleteDoc(doc(db, 'products', productId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
+}
+
+/**
+ * One-time admin migration: moves heavy base64 coverImage & screenshots from main
+ * products/{id} documents into products/{id}/media/gallery so homepage reads drop ~100x.
+ */
+export async function migrateProductMediaToSubcollection(
+  products: ProductDoc[],
+  onProgress?: (done: number, total: number) => void,
+): Promise<{ migrated: number; skipped: number }> {
+  const targets = products.filter((p) => productHasInlineHeavyMedia(p));
+  let migrated = 0;
+  for (let i = 0; i < targets.length; i += 1) {
+    const p = targets[i];
+    const { inlineCoverImage, mediaCoverImage, hasMedia } = splitProductMedia(
+      p.coverImage,
+      p.screenshots,
+    );
+    if (hasMedia) {
+      await setDoc(doc(db, 'products', p.id, 'media', 'gallery'), {
+        coverImage: mediaCoverImage,
+        screenshots: p.screenshots,
+        updatedAt: serverTimestamp(),
+      });
+      await updateDoc(doc(db, 'products', p.id), {
+        coverImage: inlineCoverImage,
+        screenshots: [],
+        hasMedia: true,
+        updatedAt: serverTimestamp(),
+      });
+      mediaMemoryCache.set(p.id, {
+        coverImage: mediaCoverImage,
+        screenshots: p.screenshots,
+        updatedAt: Date.now(),
+      });
+      migrated += 1;
+    }
+    onProgress?.(i + 1, targets.length);
+  }
+  return { migrated, skipped: products.length - migrated };
 }
 
 export async function fetchSubmissions(): Promise<SubmissionDoc[]> {
