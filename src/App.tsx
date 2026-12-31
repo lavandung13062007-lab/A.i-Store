@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
+import type { User } from '@supabase/supabase-js';
 import { AdminPanel } from './components/AdminPanel';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import {
@@ -31,21 +31,20 @@ import {
   recordUniqueLike,
   recordUniqueVisit,
 } from './lib/dataService';
-import { auth, googleProvider } from './lib/firebase';
+import { isSupabaseConfigured, supabase } from './lib/supabase';
 import {
   ADMIN_EMAIL,
   CategoryDoc,
   formatTodayLabel,
   isGamesCategory,
   isProductActivelyPinned,
-  isQuotaExceededError,
   NavTab,
   ProductDoc,
 } from './types';
 
 const LIKED_IDS_STORAGE_KEY = 'aistore_liked_ids';
 const CATALOG_LAST_SYNC_KEY = 'aistore_catalog_last_sync';
-const CATALOG_REFRESH_TTL_MS = 5 * 60 * 1000;
+const CATALOG_REFRESH_TTL_MS = 2 * 60 * 1000;
 
 function readStoredLikes(): Record<string, boolean> {
   try {
@@ -80,7 +79,7 @@ function ShowcaseApp() {
   const [categories, setCategories] = useState<CategoryDoc[]>([]);
   const [products, setProducts] = useState<ProductDoc[]>([]);
   const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<'quota' | 'generic' | null>(null);
+  const [loadError, setLoadError] = useState<'setup' | 'generic' | null>(null);
 
   const [likedIds, setLikedIds] = useState<Record<string, boolean>>(() => readStoredLikes());
   const [searchQuery, setSearchQuery] = useState('');
@@ -96,21 +95,63 @@ function ShowcaseApp() {
   const [user, setUser] = useState<User | null>(null);
   const [adminUnlockOpen, setAdminUnlockOpen] = useState(false);
   const [adminOpen, setAdminOpen] = useState(false);
+  const [adminEmailInput, setAdminEmailInput] = useState(ADMIN_EMAIL);
+  const [adminPasswordInput, setAdminPasswordInput] = useState('');
+  const [authSubmitting, setAuthSubmitting] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  const isAdmin = Boolean(user && user.email === ADMIN_EMAIL && user.emailVerified);
+  const isAdmin = Boolean(
+    user &&
+      user.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase() &&
+      user.email_confirmed_at,
+  );
 
   useEffect(() => {
-    return onAuthStateChanged(auth, (currentUser) => {
-      setUser(currentUser);
-      if (currentUser && (currentUser.email !== ADMIN_EMAIL || !currentUser.emailVerified)) {
-        setAuthError('Tài khoản này không có quyền quản trị.');
-        void signOut(auth);
+    const sb = supabase;
+    if (!sb) return;
+    let active = true;
+    sb.auth.getSession().then(({ data }) => {
+      if (!active) return;
+      const currentUser = data.session?.user ?? null;
+      if (
+        currentUser &&
+        (currentUser.email?.toLowerCase() !== ADMIN_EMAIL.toLowerCase() ||
+          !currentUser.email_confirmed_at)
+      ) {
+        void sb.auth.signOut();
+        setUser(null);
+      } else {
+        setUser(currentUser);
       }
     });
+    const {
+      data: { subscription },
+    } = sb.auth.onAuthStateChange((_event, session) => {
+      const currentUser = session?.user ?? null;
+      if (
+        currentUser &&
+        (currentUser.email?.toLowerCase() !== ADMIN_EMAIL.toLowerCase() ||
+          !currentUser.email_confirmed_at)
+      ) {
+        setAuthError('Tài khoản này không có quyền quản trị hoặc chưa xác nhận email.');
+        void sb.auth.signOut();
+        setUser(null);
+        return;
+      }
+      setUser(currentUser);
+    });
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
   }, []);
 
   const loadCatalog = useCallback(async () => {
+    if (!isSupabaseConfigured) {
+      setLoadError('setup');
+      setLoading(false);
+      return;
+    }
     setLoadError(null);
     try {
       const [cats, prods] = await Promise.all([fetchCategories(), fetchProducts()]);
@@ -119,7 +160,8 @@ function ShowcaseApp() {
       writeLastCatalogSync(Date.now());
     } catch (err) {
       console.error('Failed to load catalog:', err);
-      setLoadError(isQuotaExceededError(err) ? 'quota' : 'generic');
+      const msg = err instanceof Error ? err.message : '';
+      setLoadError(msg.includes('supabase-schema.sql') ? 'setup' : 'generic');
     } finally {
       setLoading(false);
     }
@@ -127,7 +169,7 @@ function ShowcaseApp() {
 
   useEffect(() => {
     let active = true;
-    // Render cached IndexedDB catalog instantly on repeat visits; only hit Firestore if cache is empty or stale (>5 min)
+    // Render local snapshot immediately on repeat visits; refresh from Supabase in background if empty or stale (>2 min)
     Promise.all([fetchCategoriesCached(), fetchProductsCached()]).then(
       ([cachedCats, cachedProds]) => {
         if (!active) return;
@@ -327,22 +369,64 @@ function ShowcaseApp() {
     }
   }
 
-  async function handleAdminGoogleSignIn() {
+  async function handleAdminSignIn(e: React.FormEvent) {
+    e.preventDefault();
     setAuthError(null);
+    const sb = supabase;
+    if (!sb) {
+      setAuthError('Chưa cấu hình biến môi trường Supabase.');
+      return;
+    }
+    const email = adminEmailInput.trim().toLowerCase();
+    if (!email || !adminPasswordInput) {
+      setAuthError('Vui lòng nhập đầy đủ email và mật khẩu.');
+      return;
+    }
+    if (email !== ADMIN_EMAIL.toLowerCase()) {
+      setAuthError('Email này không có quyền quản trị.');
+      return;
+    }
+    setAuthSubmitting(true);
     try {
-      const cred = await signInWithPopup(auth, googleProvider);
-      if (cred.user.email === ADMIN_EMAIL && cred.user.emailVerified) {
+      const { data, error } = await sb.auth.signInWithPassword({
+        email,
+        password: adminPasswordInput,
+      });
+      if (error) {
+        if (error.message.toLowerCase().includes('invalid login credentials')) {
+          setAuthError('Sai email hoặc mật khẩu quản trị.');
+        } else if (error.message.toLowerCase().includes('email not confirmed')) {
+          setAuthError('Tài khoản chưa được xác nhận email trên Supabase (hãy bật Auto Confirm User).');
+        } else {
+          setAuthError(error.message || 'Không thể đăng nhập lúc này.');
+        }
+        return;
+      }
+      if (
+        data.user &&
+        data.user.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase() &&
+        data.user.email_confirmed_at
+      ) {
+        setAdminPasswordInput('');
         setAdminUnlockOpen(false);
         setAdminOpen(true);
       } else {
-        setAuthError('Tài khoản này không có quyền quản trị.');
-        await signOut(auth);
+        setAuthError('Tài khoản này chưa xác nhận email hoặc không có quyền quản trị.');
+        await sb.auth.signOut();
       }
-    } catch (err) {
-      if (err instanceof Error && !err.message.includes('popup-closed-by-user')) {
-        setAuthError('Không thể xác minh tài khoản Google lúc này.');
-      }
+    } catch {
+      setAuthError('Lỗi kết nối khi đăng nhập quản trị.');
+    } finally {
+      setAuthSubmitting(false);
     }
+  }
+
+  async function handleAdminSignOut() {
+    if (supabase) {
+      await supabase.auth.signOut();
+    }
+    setUser(null);
+    setAdminOpen(false);
   }
 
   async function handleVisit(product: ProductDoc) {
@@ -454,13 +538,13 @@ function ShowcaseApp() {
             {!loading && products.length === 0 && loadError && (
               <div className="p-6 rounded-3xl bg-[#14161C] text-center space-y-3">
                 <div className="text-[16px] font-bold text-white">
-                  {loadError === 'quota'
-                    ? 'Dữ liệu đang tạm quá tải hôm nay'
+                  {loadError === 'setup'
+                    ? 'Đang chờ kích hoạt Supabase'
                     : 'Không thể tải dữ liệu lúc này'}
                 </div>
                 <p className="text-[13px] text-[#8E95A2] leading-relaxed">
-                  {loadError === 'quota'
-                    ? 'Kho dữ liệu miễn phí đã chạm giới hạn đọc trong ngày. Vui lòng quay lại sau nhé.'
+                  {loadError === 'setup'
+                    ? 'Hãy chạy file supabase-schema.sql trong SQL Editor của Supabase và kiểm tra biến môi trường trên Vercel.'
                     : 'Kết nối tạm thời gián đoạn, bạn thử tải lại sau ít phút nhé.'}
                 </p>
                 <button
@@ -852,7 +936,7 @@ function ShowcaseApp() {
         </div>
       )}
 
-      {/* Hidden Admin Verification Modal */}
+      {/* Hidden Admin Verification Modal (Supabase Email/Password) */}
       {adminUnlockOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4"
@@ -861,26 +945,47 @@ function ShowcaseApp() {
           aria-modal="true"
           aria-label="Xác minh quản trị"
         >
-          <div
+          <form
             className="w-full max-w-xs bg-[#14161C] rounded-3xl p-6 text-center space-y-4"
             onClick={(e) => e.stopPropagation()}
+            onSubmit={(e) => void handleAdminSignIn(e)}
           >
             <div className="flex justify-center">
               <BrandLogo className="w-12 h-12" />
             </div>
             <h2 className="text-base font-bold text-white">Quản trị</h2>
             <p className="text-xs text-[#8E95A2] leading-relaxed">
-              Đăng nhập Google bằng tài khoản admin để bảo vệ dữ liệu Firebase và số Zalo.
+              Đăng nhập tài khoản admin trên Supabase để quản lý ứng dụng và số Zalo.
             </p>
-            {authError && <p className="text-xs text-red-400">{authError}</p>}
+            <div className="space-y-2.5 text-left">
+              <input
+                type="email"
+                autoComplete="username"
+                required
+                value={adminEmailInput}
+                onChange={(e) => setAdminEmailInput(e.target.value)}
+                placeholder="Email quản trị"
+                className="w-full min-h-[44px] px-3.5 rounded-2xl bg-[#1C202B] text-sm text-white placeholder:text-[#6B7280] focus:outline-none focus:ring-2 focus:ring-[#2563EB]/50"
+              />
+              <input
+                type="password"
+                autoComplete="current-password"
+                required
+                value={adminPasswordInput}
+                onChange={(e) => setAdminPasswordInput(e.target.value)}
+                placeholder="Mật khẩu"
+                className="w-full min-h-[44px] px-3.5 rounded-2xl bg-[#1C202B] text-sm text-white placeholder:text-[#6B7280] focus:outline-none focus:ring-2 focus:ring-[#2563EB]/50"
+              />
+            </div>
+            {authError && <p className="text-xs text-red-400 leading-relaxed">{authError}</p>}
             <button
-              type="button"
-              onClick={() => void handleAdminGoogleSignIn()}
-              className="w-full min-h-[46px] rounded-2xl bg-[#2563EB] hover:bg-[#3B82F6] text-white text-sm font-semibold transition-colors"
+              type="submit"
+              disabled={authSubmitting}
+              className="w-full min-h-[46px] rounded-2xl bg-[#2563EB] hover:bg-[#3B82F6] text-white text-sm font-semibold disabled:opacity-50 transition-colors"
             >
-              Xác minh bằng Google
+              {authSubmitting ? 'Đang đăng nhập...' : 'Đăng nhập quản trị'}
             </button>
-          </div>
+          </form>
         </div>
       )}
 
@@ -892,6 +997,7 @@ function ShowcaseApp() {
           products={products}
           onClose={() => setAdminOpen(false)}
           onRefreshCatalog={loadCatalog}
+          onSignOut={() => void handleAdminSignOut()}
         />
       )}
     </div>

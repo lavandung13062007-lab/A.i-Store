@@ -1,6 +1,70 @@
 /**
  * Compresses and center-crops an uploaded image file to a target aspect ratio
- * as a compact JPEG data URL suitable for Firestore document storage.
+ * as a crisp binary JPEG Blob suitable for Supabase Storage CDN upload.
+ */
+export async function compressImageToBlob(
+  file: File,
+  targetWidth: number,
+  targetHeight: number,
+  quality = 0.84,
+): Promise<Blob> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error('Vui lòng chọn tệp hình ảnh hợp lệ.');
+  }
+
+  const bitmapUrl = URL.createObjectURL(file);
+  try {
+    const img = await loadImage(bitmapUrl);
+    const canvas = document.createElement('canvas');
+    canvas.width = targetWidth;
+    canvas.height = targetHeight;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Trình duyệt không hỗ trợ xử lý ảnh.');
+    }
+
+    const targetRatio = canvas.width / canvas.height;
+    const srcRatio = img.naturalWidth / img.naturalHeight;
+    let sx = 0;
+    let sy = 0;
+    let sw = img.naturalWidth;
+    let sh = img.naturalHeight;
+
+    if (srcRatio > targetRatio) {
+      sw = img.naturalHeight * targetRatio;
+      sx = (img.naturalWidth - sw) / 2;
+    } else {
+      sh = img.naturalWidth / targetRatio;
+      sy = (img.naturalHeight - sh) / 2;
+    }
+
+    ctx.fillStyle = '#14161C';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, 'image/jpeg', quality),
+    );
+    if (!blob) {
+      throw new Error('Không thể nén ảnh.');
+    }
+    return blob;
+  } finally {
+    URL.revokeObjectURL(bitmapUrl);
+  }
+}
+
+/**
+ * Converts a legacy base64 data URL (e.g. from Firestore) into a binary Blob
+ * for uploading directly to Supabase Storage.
+ */
+export async function dataUrlToBlob(dataUrl: string): Promise<Blob> {
+  const res = await fetch(dataUrl);
+  return res.blob();
+}
+
+/**
+ * Compresses and center-crops an uploaded image file to a compact JPEG data URL.
  */
 export async function compressImageToDataUrl(
   file: File,
@@ -28,7 +92,6 @@ export async function compressImageToDataUrl(
         throw new Error('Trình duyệt không hỗ trợ xử lý ảnh.');
       }
 
-      // Center-crop source to match target aspect ratio cleanly
       const targetRatio = canvas.width / canvas.height;
       const srcRatio = img.naturalWidth / img.naturalHeight;
       let sx = 0;

@@ -1,22 +1,4 @@
 import {
-  collection,
-  deleteDoc,
-  doc,
-  getDoc,
-  getDocFromCache,
-  getDocs,
-  getDocsFromCache,
-  increment,
-  limit,
-  orderBy,
-  query,
-  serverTimestamp,
-  setDoc,
-  Timestamp,
-  updateDoc,
-  writeBatch,
-} from 'firebase/firestore';
-import {
   CategoryDoc,
   DEFAULT_CATEGORIES,
   DEFAULT_PLATFORMS,
@@ -27,7 +9,6 @@ import {
   normalizeUrl,
   PlatformType,
   ProductDoc,
-  productHasInlineHeavyMedia,
   ProductMediaDoc,
   ProductType,
   ReviewDoc,
@@ -37,12 +18,43 @@ import {
   URL_PATTERN,
   ZALO_PATTERN,
 } from '../types';
-import { db, getOrCreateDeviceId, handleFirestoreError, OperationType } from './firebase';
+import { dataUrlToBlob } from './imageUtils';
+import { getOrCreateDeviceId, requireSupabase, SUPABASE_MEDIA_BUCKET } from './supabase';
+
+const CATS_CACHE_KEY = 'aistore_sb_cats_v1';
+const PRODS_CACHE_KEY = 'aistore_sb_prods_v1';
 
 function toMillis(val: unknown): number | undefined {
-  if (val instanceof Timestamp) return val.toMillis();
+  if (!val) return undefined;
   if (typeof val === 'number') return val;
+  if (typeof val === 'string') {
+    const t = Date.parse(val);
+    return Number.isFinite(t) ? t : undefined;
+  }
+  if (typeof val === 'object' && val !== null && 'toMillis' in val) {
+    const fn = (val as { toMillis?: () => number }).toMillis;
+    if (typeof fn === 'function') return fn.call(val);
+  }
   return undefined;
+}
+
+function readJsonCache<T>(key: string): T[] {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as T[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeJsonCache<T>(key: string, data: T[]): void {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(data));
+  } catch {
+    // ignore storage quota errors
+  }
 }
 
 export interface LinkMetadata {
@@ -69,263 +81,235 @@ export async function fetchLinkMetadata(rawUrl: string, force = false): Promise<
   return (await res.json()) as LinkMetadata;
 }
 
-function mapCategoryDoc(d: { id: string; data: () => Record<string, unknown> }): CategoryDoc {
-  const data = d.data();
+const ALLOWED_PLATFORMS: PlatformType[] = ['desktop', 'mobile', 'tablet'];
+
+function normalizePlatforms(raw: unknown): PlatformType[] {
+  if (!Array.isArray(raw)) return [...DEFAULT_PLATFORMS];
+  const filtered = Array.from(
+    new Set(raw.filter((p): p is PlatformType => ALLOWED_PLATFORMS.includes(p as PlatformType))),
+  ).slice(0, 3);
+  return filtered.length > 0 ? filtered : [...DEFAULT_PLATFORMS];
+}
+
+function mapCategoryRow(row: Record<string, unknown>): CategoryDoc {
   return {
-    id: d.id,
-    name: String(data.name ?? ''),
-    type: data.type === 'game' ? 'game' : 'app',
-    order: Number(data.order ?? 0),
-    iconEmoji: typeof data.iconEmoji === 'string' ? data.iconEmoji : '',
-    bgImage: typeof data.bgImage === 'string' ? data.bgImage : '',
-    genres: Array.isArray(data.genres)
-      ? data.genres
+    id: String(row.id ?? ''),
+    name: String(row.name ?? ''),
+    type: row.type === 'game' ? 'game' : 'app',
+    order: Number(row.sort_order ?? row.order ?? 0),
+    iconEmoji: typeof row.icon_emoji === 'string' ? row.icon_emoji : String(row.iconEmoji ?? ''),
+    bgImage: typeof row.bg_image === 'string' ? row.bg_image : String(row.bgImage ?? ''),
+    genres: Array.isArray(row.genres)
+      ? row.genres
           .filter((g): g is string => typeof g === 'string' && g.trim().length > 0)
           .slice(0, SCHEMA_LIMITS.MAX_GENRES)
       : [],
-    createdAt: toMillis(data.createdAt),
+    createdAt: toMillis(row.created_at ?? row.createdAt),
   };
 }
 
-function mapProductDoc(d: { id: string; data: () => Record<string, unknown> }): ProductDoc {
-  const data = d.data();
+function mapProductRow(row: Record<string, unknown>): ProductDoc {
   return {
-    id: d.id,
-    title: String(data.title ?? ''),
-    description: String(data.description ?? ''),
-    url: String(data.url ?? ''),
-    type: data.type === 'game' ? 'game' : 'app',
-    categoryId: String(data.categoryId ?? ''),
-    genre: typeof data.genre === 'string' ? data.genre : '',
-    platforms: normalizePlatforms(data.platforms),
-    coverImage: String(data.coverImage ?? ''),
-    screenshots: Array.isArray(data.screenshots)
-      ? data.screenshots
+    id: String(row.id ?? ''),
+    title: String(row.title ?? ''),
+    description: String(row.description ?? ''),
+    url: String(row.url ?? ''),
+    type: row.type === 'game' ? 'game' : 'app',
+    categoryId: String(row.category_id ?? row.categoryId ?? ''),
+    genre: typeof row.genre === 'string' ? row.genre : '',
+    platforms: normalizePlatforms(row.platforms),
+    coverImage: String(row.cover_image ?? row.coverImage ?? ''),
+    screenshots: Array.isArray(row.screenshots)
+      ? row.screenshots
           .filter((s): s is string => typeof s === 'string')
           .slice(0, SCHEMA_LIMITS.MAX_SCREENSHOTS)
       : [],
-    hasMedia: Boolean(data.hasMedia),
-    authorName: String(data.authorName ?? ''),
-    isPinned: Boolean(data.isPinned),
-    pinStartAt: typeof data.pinStartAt === 'number' ? data.pinStartAt : 0,
-    pinEndAt: typeof data.pinEndAt === 'number' ? data.pinEndAt : 0,
+    hasMedia: false,
+    authorName: String(row.author_name ?? row.authorName ?? ''),
+    isPinned: Boolean(row.is_pinned ?? row.isPinned),
+    pinStartAt: Number(row.pin_start_at ?? row.pinStartAt ?? 0),
+    pinEndAt: Number(row.pin_end_at ?? row.pinEndAt ?? 0),
     pinKeepAfterExpiry:
-      typeof data.pinKeepAfterExpiry === 'boolean' ? data.pinKeepAfterExpiry : true,
-    isDeleted: Boolean(data.isDeleted),
+      typeof row.pin_keep_after_expiry === 'boolean'
+        ? row.pin_keep_after_expiry
+        : typeof row.pinKeepAfterExpiry === 'boolean'
+          ? row.pinKeepAfterExpiry
+          : true,
+    isDeleted: Boolean(row.is_deleted ?? row.isDeleted),
     isPublishedToFeed:
-      typeof data.isPublishedToFeed === 'boolean' ? data.isPublishedToFeed : true,
-    feedPublishedAt: toMillis(data.feedPublishedAt),
-    visitCount: typeof data.visitCount === 'number' ? data.visitCount : 0,
-    lastVisitorId: String(data.lastVisitorId ?? ''),
-    likeCount: typeof data.likeCount === 'number' ? data.likeCount : 0,
-    lastLikerId: String(data.lastLikerId ?? ''),
-    ratingSum: typeof data.ratingSum === 'number' ? data.ratingSum : 0,
-    ratingCount: typeof data.ratingCount === 'number' ? data.ratingCount : 0,
-    lastReviewerId: String(data.lastReviewerId ?? ''),
-    createdAt: toMillis(data.createdAt),
-    updatedAt: toMillis(data.updatedAt),
+      typeof row.is_published_to_feed === 'boolean'
+        ? row.is_published_to_feed
+        : typeof row.isPublishedToFeed === 'boolean'
+          ? row.isPublishedToFeed
+          : true,
+    feedPublishedAt: toMillis(row.feed_published_at ?? row.feedPublishedAt),
+    visitCount: Number(row.visit_count ?? row.visitCount ?? 0),
+    lastVisitorId: '',
+    likeCount: Number(row.like_count ?? row.likeCount ?? 0),
+    lastLikerId: '',
+    ratingSum: Number(row.rating_sum ?? row.ratingSum ?? 0),
+    ratingCount: Number(row.rating_count ?? row.ratingCount ?? 0),
+    lastReviewerId: '',
+    createdAt: toMillis(row.created_at ?? row.createdAt),
+    updatedAt: toMillis(row.updated_at ?? row.updatedAt),
   };
 }
 
-export async function fetchCategoriesCached(): Promise<CategoryDoc[]> {
-  try {
-    const q = query(collection(db, 'categories'), orderBy('order', 'asc'), limit(100));
-    const snap = await getDocsFromCache(q);
-    return snap.docs.map(mapCategoryDoc);
-  } catch {
-    return [];
+function throwReadableError(error: { message?: string; code?: string }, fallback: string): never {
+  const msg = error?.message || fallback;
+  if (error?.code === 'PGRST205') {
+    throw new Error('Chưa tạo bảng trên Supabase. Hãy chạy file supabase-schema.sql trong SQL Editor.');
   }
+  throw new Error(msg);
+}
+
+// --- Storage CDN Upload Helper ---
+
+export async function uploadImageBlobToStorage(
+  blob: Blob,
+  folder = 'uploads',
+  prefix = 'img',
+): Promise<string> {
+  const sb = requireSupabase();
+  const ext = blob.type === 'image/png' ? 'png' : blob.type === 'image/webp' ? 'webp' : 'jpg';
+  const rand = Math.random().toString(36).slice(2, 10);
+  const safeFolder = folder.replace(/[^a-zA-Z0-9_-]/g, '') || 'uploads';
+  const filePath = `${safeFolder}/${prefix}_${Date.now()}_${rand}.${ext}`;
+
+  const { error } = await sb.storage.from(SUPABASE_MEDIA_BUCKET).upload(filePath, blob, {
+    contentType: blob.type || 'image/jpeg',
+    cacheControl: '31536000',
+    upsert: false,
+  });
+  if (error) {
+    throwReadableError(error, 'Không thể tải ảnh lên Supabase Storage.');
+  }
+
+  const { data } = sb.storage.from(SUPABASE_MEDIA_BUCKET).getPublicUrl(filePath);
+  return data.publicUrl;
+}
+
+async function ensureImageUrl(value: string, folder: string, prefix: string): Promise<string> {
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+  if (!isBase64DataImage(trimmed)) return trimmed;
+  const blob = await dataUrlToBlob(trimmed);
+  return uploadImageBlobToStorage(blob, folder, prefix);
+}
+
+// --- Fast Local Cache Reads ---
+
+export async function fetchCategoriesCached(): Promise<CategoryDoc[]> {
+  return readJsonCache<CategoryDoc>(CATS_CACHE_KEY);
 }
 
 export async function fetchProductsCached(): Promise<ProductDoc[]> {
-  try {
-    const q = query(collection(db, 'products'), orderBy('createdAt', 'desc'), limit(200));
-    const snap = await getDocsFromCache(q);
-    return snap.docs.map(mapProductDoc);
-  } catch {
-    return [];
-  }
+  return readJsonCache<ProductDoc>(PRODS_CACHE_KEY);
 }
 
+// --- Public Catalog Reads ---
+
 export async function fetchCategories(): Promise<CategoryDoc[]> {
-  const path = 'categories';
-  try {
-    const q = query(collection(db, path), orderBy('order', 'asc'), limit(100));
-    const snap = await getDocs(q);
-    return snap.docs.map(mapCategoryDoc);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
+  const sb = requireSupabase();
+  const { data, error } = await sb
+    .from('categories')
+    .select('*')
+    .order('sort_order', { ascending: true })
+    .limit(100);
+  if (error) throwReadableError(error, 'Không thể tải danh mục.');
+  const mapped = (data ?? []).map((r) => mapCategoryRow(r as Record<string, unknown>));
+  writeJsonCache(CATS_CACHE_KEY, mapped);
+  return mapped;
 }
 
 export async function fetchProducts(): Promise<ProductDoc[]> {
-  const path = 'products';
-  try {
-    const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(200));
-    const snap = await getDocs(q);
-    return snap.docs.map(mapProductDoc);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
-}
-
-const mediaMemoryCache = new Map<string, ProductMediaDoc>();
-const mediaInFlight = new Map<string, Promise<ProductMediaDoc>>();
-
-function parseProductMediaData(data: Record<string, unknown> | undefined): ProductMediaDoc {
-  if (!data) return { coverImage: '', screenshots: [] };
-  return {
-    coverImage: typeof data.coverImage === 'string' ? data.coverImage : '',
-    screenshots: Array.isArray(data.screenshots)
-      ? data.screenshots
-          .filter((s): s is string => typeof s === 'string')
-          .slice(0, SCHEMA_LIMITS.MAX_SCREENSHOTS)
-      : [],
-    updatedAt: toMillis(data.updatedAt),
-  };
-}
-
-export function getCachedProductMediaSync(productId: string): ProductMediaDoc | null {
-  return mediaMemoryCache.get(productId) ?? null;
+  const sb = requireSupabase();
+  const { data, error } = await sb
+    .from('products')
+    .select('*')
+    .order('created_at', { ascending: false })
+    .limit(200);
+  if (error) throwReadableError(error, 'Không thể tải danh sách ứng dụng.');
+  const mapped = (data ?? []).map((r) => mapProductRow(r as Record<string, unknown>));
+  writeJsonCache(PRODS_CACHE_KEY, mapped);
+  return mapped;
 }
 
 export async function fetchProductMedia(productId: string): Promise<ProductMediaDoc> {
   if (!ID_PATTERN.test(productId)) return { coverImage: '', screenshots: [] };
-  const mem = mediaMemoryCache.get(productId);
-  if (mem) return mem;
-
-  const existing = mediaInFlight.get(productId);
-  if (existing) return existing;
-
-  const task = (async () => {
-    const ref = doc(db, 'products', productId, 'media', 'gallery');
-    try {
-      // Prefer persistent IndexedDB cache first so repeat views cost 0 Firestore read units
-      const cached = await getDocFromCache(ref).catch(() => null);
-      if (cached && cached.exists()) {
-        const parsed = parseProductMediaData(cached.data() as Record<string, unknown>);
-        mediaMemoryCache.set(productId, parsed);
-        return parsed;
-      }
-      const snap = await getDoc(ref);
-      const parsed = snap.exists()
-        ? parseProductMediaData(snap.data() as Record<string, unknown>)
-        : { coverImage: '', screenshots: [] };
-      mediaMemoryCache.set(productId, parsed);
-      return parsed;
-    } catch {
-      return { coverImage: '', screenshots: [] };
-    } finally {
-      mediaInFlight.delete(productId);
-    }
-  })();
-
-  mediaInFlight.set(productId, task);
-  return task;
+  const sb = requireSupabase();
+  const { data } = await sb
+    .from('products')
+    .select('cover_image, screenshots')
+    .eq('id', productId)
+    .maybeSingle();
+  if (!data) return { coverImage: '', screenshots: [] };
+  return {
+    coverImage: String(data.cover_image ?? ''),
+    screenshots: Array.isArray(data.screenshots)
+      ? data.screenshots.filter((s): s is string => typeof s === 'string')
+      : [],
+  };
 }
 
-function splitProductMedia(coverImage: string, screenshots: string[]) {
-  const isCoverHeavy = isBase64DataImage(coverImage);
-  const inlineCoverImage = isCoverHeavy ? '' : coverImage;
-  const mediaCoverImage = isCoverHeavy ? coverImage : '';
-  const hasMedia = isCoverHeavy || screenshots.length > 0;
-  return { inlineCoverImage, mediaCoverImage, hasMedia };
-}
+// --- Public Atomic Engagement RPCs ---
 
 export async function recordUniqueVisit(productId: string): Promise<boolean> {
-  if (!ID_PATTERN.test(productId) || productId.length > SCHEMA_LIMITS.ID_MAX) {
-    return false;
-  }
+  if (!ID_PATTERN.test(productId) || productId.length > SCHEMA_LIMITS.ID_MAX) return false;
+  const sb = requireSupabase();
   const deviceId = getOrCreateDeviceId();
-
   try {
-    const visitRef = doc(db, 'products', productId, 'visits', deviceId);
-    const existingVisit = await getDoc(visitRef);
-    if (existingVisit.exists()) {
+    const { data, error } = await sb.rpc('record_unique_visit', {
+      p_product_id: productId,
+      p_device_id: deviceId,
+    });
+    if (error) {
+      console.warn('Visit tracking skipped:', error.message);
       return false;
     }
-
-    const productRef = doc(db, 'products', productId);
-    const batch = writeBatch(db);
-    batch.set(visitRef, {
-      deviceId,
-      createdAt: serverTimestamp(),
-    });
-    batch.update(productRef, {
-      visitCount: increment(1),
-      lastVisitorId: deviceId,
-      updatedAt: serverTimestamp(),
-    });
-    await batch.commit();
-    return true;
-  } catch (error) {
-    console.warn('Visit tracking skipped:', error);
-    return false;
-  }
-}
-
-export async function hasDeviceLiked(productId: string): Promise<boolean> {
-  if (!ID_PATTERN.test(productId)) return false;
-  const deviceId = getOrCreateDeviceId();
-  try {
-    const snap = await getDoc(doc(db, 'products', productId, 'likes', deviceId));
-    return snap.exists();
+    return Boolean(data);
   } catch {
     return false;
   }
 }
 
 export async function recordUniqueLike(productId: string): Promise<boolean> {
-  if (!ID_PATTERN.test(productId) || productId.length > SCHEMA_LIMITS.ID_MAX) {
-    return false;
-  }
+  if (!ID_PATTERN.test(productId) || productId.length > SCHEMA_LIMITS.ID_MAX) return false;
+  const sb = requireSupabase();
   const deviceId = getOrCreateDeviceId();
   try {
-    const likeRef = doc(db, 'products', productId, 'likes', deviceId);
-    const existingLike = await getDoc(likeRef);
-    if (existingLike.exists()) {
+    const { data, error } = await sb.rpc('record_unique_like', {
+      p_product_id: productId,
+      p_device_id: deviceId,
+    });
+    if (error) {
+      console.warn('Like skipped:', error.message);
       return false;
     }
-
-    const productRef = doc(db, 'products', productId);
-    const batch = writeBatch(db);
-    batch.set(likeRef, {
-      deviceId,
-      createdAt: serverTimestamp(),
-    });
-    batch.update(productRef, {
-      likeCount: increment(1),
-      lastLikerId: deviceId,
-      updatedAt: serverTimestamp(),
-    });
-    await batch.commit();
-    return true;
-  } catch (error) {
-    console.warn('Like skipped:', error);
+    return Boolean(data);
+  } catch {
     return false;
   }
 }
 
 export async function fetchReviews(productId: string): Promise<ReviewDoc[]> {
   if (!ID_PATTERN.test(productId)) return [];
-  const path = `products/${productId}/reviews`;
-  try {
-    const q = query(collection(db, 'products', productId, 'reviews'), orderBy('createdAt', 'desc'), limit(50));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => {
-      const data = d.data();
-      return {
-        id: d.id,
-        authorName: String(data.authorName ?? 'Ẩn danh'),
-        rating: typeof data.rating === 'number' ? data.rating : 5,
-        comment: String(data.comment ?? ''),
-        deviceId: String(data.deviceId ?? ''),
-        createdAt: toMillis(data.createdAt),
-      };
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
+  const sb = requireSupabase();
+  const { data, error } = await sb
+    .from('reviews')
+    .select('*')
+    .eq('product_id', productId)
+    .order('created_at', { ascending: false })
+    .limit(50);
+  if (error) throwReadableError(error, 'Không thể tải bình luận.');
+  return (data ?? []).map((row) => ({
+    id: String(row.id ?? ''),
+    authorName: String(row.author_name ?? 'Ẩn danh'),
+    rating: typeof row.rating === 'number' ? row.rating : 5,
+    comment: String(row.comment ?? ''),
+    deviceId: String(row.device_id ?? ''),
+    createdAt: toMillis(row.created_at),
+  }));
 }
 
 export async function submitReview(
@@ -340,54 +324,41 @@ export async function submitReview(
   if (!comment) {
     throw new Error('Vui lòng nhập nội dung bình luận.');
   }
-
+  const sb = requireSupabase();
   const deviceId = getOrCreateDeviceId();
   const reviewId = generateDocId('rev');
-  const reviewRef = doc(db, 'products', productId, 'reviews', reviewId);
-  const productRef = doc(db, 'products', productId);
 
-  try {
-    const batch = writeBatch(db);
-    batch.set(reviewRef, {
-      authorName,
-      rating,
-      comment,
-      deviceId,
-      createdAt: serverTimestamp(),
-    });
-    batch.update(productRef, {
-      ratingSum: increment(rating),
-      ratingCount: increment(1),
-      lastReviewerId: reviewId,
-      updatedAt: serverTimestamp(),
-    });
-    await batch.commit();
-    return {
-      id: reviewId,
-      authorName,
-      rating,
-      comment,
-      deviceId,
-      createdAt: Date.now(),
-    };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `products/${productId}/reviews/${reviewId}`);
-  }
+  const { data, error } = await sb.rpc('submit_product_review', {
+    p_id: reviewId,
+    p_product_id: productId,
+    p_author_name: authorName,
+    p_rating: rating,
+    p_comment: comment,
+    p_device_id: deviceId,
+  });
+  if (error) throwReadableError(error, 'Không thể gửi đánh giá.');
+  const payload = (data ?? {}) as Record<string, unknown>;
+  return {
+    id: String(payload.id ?? reviewId),
+    authorName: String(payload.authorName ?? authorName),
+    rating: Number(payload.rating ?? rating),
+    comment: String(payload.comment ?? comment),
+    deviceId: String(payload.deviceId ?? deviceId),
+    createdAt: Number(payload.createdAt ?? Date.now()),
+  };
 }
 
-export async function deleteReview(productId: string, reviewId: string): Promise<void> {
-  const path = `products/${productId}/reviews/${reviewId}`;
-  try {
-    await deleteDoc(doc(db, 'products', productId, 'reviews', reviewId));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
+export async function deleteReview(_productId: string, reviewId: string): Promise<void> {
+  const sb = requireSupabase();
+  const { error } = await sb.from('reviews').delete().eq('id', reviewId);
+  if (error) throwReadableError(error, 'Không thể xóa bình luận.');
 }
+
+// --- Public Write-Only Submissions & Owner Claims ---
 
 export async function submitCommunityApp(rawUrl: string, rawZalo: string): Promise<string> {
   const appUrl = normalizeUrl(rawUrl);
   const zaloPhone = rawZalo.trim();
-
   if (
     appUrl.length < SCHEMA_LIMITS.URL_MIN ||
     appUrl.length > SCHEMA_LIMITS.URL_MAX ||
@@ -403,20 +374,17 @@ export async function submitCommunityApp(rawUrl: string, rawZalo: string): Promi
     throw new Error('Số Zalo không hợp lệ.');
   }
 
+  const sb = requireSupabase();
   const id = generateDocId('sub');
-  const path = `submissions/${id}`;
-  try {
-    await setDoc(doc(db, 'submissions', id), {
-      appUrl,
-      zaloPhone,
-      status: 'pending',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    return id;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
-  }
+  const { error } = await sb.from('submissions').insert({
+    id,
+    app_url: appUrl,
+    zalo_phone: zaloPhone,
+    kind: 'submit',
+    status: 'pending',
+  });
+  if (error) throwReadableError(error, 'Không thể gửi yêu cầu lúc này.');
+  return id;
 }
 
 export async function submitOwnerClaim(
@@ -445,27 +413,23 @@ export async function submitOwnerClaim(
     throw new Error('Mã ứng dụng không hợp lệ.');
   }
 
+  const sb = requireSupabase();
   const id = generateDocId('clm');
-  const path = `submissions/${id}`;
-  try {
-    await setDoc(doc(db, 'submissions', id), {
-      appUrl,
-      zaloPhone: contact,
-      kind: 'claim',
-      productId,
-      productTitle: safeTitle,
-      note,
-      status: 'pending',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    return id;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
-  }
+  const { error } = await sb.from('submissions').insert({
+    id,
+    app_url: appUrl,
+    zalo_phone: contact,
+    kind: 'claim',
+    product_id: productId,
+    product_title: safeTitle,
+    note,
+    status: 'pending',
+  });
+  if (error) throwReadableError(error, 'Không thể gửi yêu cầu lúc này.');
+  return id;
 }
 
-// --- Admin-only operations ---
+// --- Admin-only Category Operations ---
 
 export async function createCategory(
   name: string,
@@ -485,26 +449,25 @@ export async function createCategory(
     throw new Error(`Tên chủ đề cần từ 1 đến ${SCHEMA_LIMITS.CATEGORY_NAME_MAX} ký tự.`);
   }
   if (!isValidImageValue(cleanBg)) {
-    throw new Error('Ảnh nền chủ đề không hợp lệ hoặc vượt quá dung lượng cho phép.');
+    throw new Error('Ảnh nền chủ đề không hợp lệ.');
   }
 
+  const sb = requireSupabase();
   const id = generateDocId(type === 'game' ? 'game' : 'app');
   const safeOrder = Math.max(0, Math.min(999, Math.round(order)));
-  const path = `categories/${id}`;
-  try {
-    await setDoc(doc(db, 'categories', id), {
-      name: cleanName,
-      type,
-      order: safeOrder,
-      iconEmoji: cleanEmoji,
-      bgImage: cleanBg,
-      genres: [],
-      createdAt: serverTimestamp(),
-    });
-    return id;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
-  }
+  const uploadedBg = await ensureImageUrl(cleanBg, 'categories', id);
+
+  const { error } = await sb.from('categories').insert({
+    id,
+    name: cleanName,
+    type,
+    sort_order: safeOrder,
+    icon_emoji: cleanEmoji,
+    bg_image: uploadedBg,
+    genres: [],
+  });
+  if (error) throwReadableError(error, 'Không thể tạo danh mục.');
+  return id;
 }
 
 export async function addGenreToCategory(
@@ -513,24 +476,20 @@ export async function addGenreToCategory(
   rawGenre: string,
 ): Promise<string> {
   const cleanGenre = rawGenre.trim().slice(0, SCHEMA_LIMITS.GENRE_MAX);
-  if (!cleanGenre) {
-    throw new Error('Vui lòng nhập tên thể loại.');
-  }
+  if (!cleanGenre) throw new Error('Vui lòng nhập tên thể loại.');
   const existing = currentGenres.find((g) => g.toLowerCase() === cleanGenre.toLowerCase());
   if (existing) return existing;
   if (currentGenres.length >= SCHEMA_LIMITS.MAX_GENRES) {
     throw new Error(`Tối đa ${SCHEMA_LIMITS.MAX_GENRES} thể loại trong mỗi danh mục.`);
   }
+  const sb = requireSupabase();
   const nextGenres = [...currentGenres, cleanGenre];
-  const path = `categories/${categoryId}`;
-  try {
-    await updateDoc(doc(db, 'categories', categoryId), {
-      genres: nextGenres,
-    });
-    return cleanGenre;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
+  const { error } = await sb
+    .from('categories')
+    .update({ genres: nextGenres })
+    .eq('id', categoryId);
+  if (error) throwReadableError(error, 'Không thể thêm thể loại.');
+  return cleanGenre;
 }
 
 export async function updateCategory(
@@ -552,73 +511,44 @@ export async function updateCategory(
   ) {
     throw new Error(`Tên chủ đề cần từ 1 đến ${SCHEMA_LIMITS.CATEGORY_NAME_MAX} ký tự.`);
   }
-  if (!isValidImageValue(cleanBg)) {
-    throw new Error('Ảnh nền chủ đề không hợp lệ hoặc vượt quá dung lượng cho phép.');
+  const sb = requireSupabase();
+  const uploadedBg = await ensureImageUrl(cleanBg, 'categories', categoryId);
+  const payload: Record<string, unknown> = {
+    name: cleanName,
+    type,
+    sort_order: Math.max(0, Math.min(999, Math.round(order))),
+    icon_emoji: cleanEmoji,
+    bg_image: uploadedBg,
+  };
+  if (genres) {
+    payload.genres = genres.slice(0, SCHEMA_LIMITS.MAX_GENRES);
   }
-
-  const path = `categories/${categoryId}`;
-  try {
-    const payload: Record<string, unknown> = {
-      name: cleanName,
-      type,
-      order: Math.max(0, Math.min(999, Math.round(order))),
-      iconEmoji: cleanEmoji,
-      bgImage: cleanBg,
-    };
-    if (genres) {
-      payload.genres = genres.slice(0, SCHEMA_LIMITS.MAX_GENRES);
-    }
-    await updateDoc(doc(db, 'categories', categoryId), payload);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
+  const { error } = await sb.from('categories').update(payload).eq('id', categoryId);
+  if (error) throwReadableError(error, 'Không thể cập nhật danh mục.');
 }
 
 export async function deleteCategory(categoryId: string): Promise<void> {
-  const path = `categories/${categoryId}`;
-  try {
-    await deleteDoc(doc(db, 'categories', categoryId));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
+  const sb = requireSupabase();
+  const { error } = await sb.from('categories').delete().eq('id', categoryId);
+  if (error) throwReadableError(error, 'Không thể xóa danh mục.');
 }
 
 export async function seedStarterCategories(): Promise<void> {
-  try {
-    const existingSnap = await getDocs(query(collection(db, 'categories'), limit(100)));
-    const existingIds = new Set(existingSnap.docs.map((d) => d.id));
-    const batch = writeBatch(db);
-    let added = 0;
-    for (const cat of DEFAULT_CATEGORIES) {
-      if (existingIds.has(cat.id)) continue;
-      batch.set(doc(db, 'categories', cat.id), {
-        name: cat.name,
-        type: cat.type,
-        order: cat.order,
-        iconEmoji: cat.iconEmoji,
-        bgImage: '',
-        genres: [],
-        createdAt: serverTimestamp(),
-      });
-      added += 1;
-    }
-    if (added > 0) {
-      await batch.commit();
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, 'categories');
-  }
+  const sb = requireSupabase();
+  const rows = DEFAULT_CATEGORIES.map((cat) => ({
+    id: cat.id,
+    name: cat.name,
+    type: cat.type,
+    sort_order: cat.order,
+    icon_emoji: cat.iconEmoji,
+    bg_image: '',
+    genres: [],
+  }));
+  const { error } = await sb.from('categories').upsert(rows, { onConflict: 'id', ignoreDuplicates: true });
+  if (error) throwReadableError(error, 'Không thể khởi tạo danh mục mẫu.');
 }
 
-const ALLOWED_PLATFORMS: PlatformType[] = ['desktop', 'mobile', 'tablet'];
-
-function normalizePlatforms(raw: unknown): PlatformType[] {
-  if (!Array.isArray(raw)) return [...DEFAULT_PLATFORMS];
-  const filtered = Array.from(
-    new Set(raw.filter((p): p is PlatformType => ALLOWED_PLATFORMS.includes(p as PlatformType))),
-  ).slice(0, 3);
-  return filtered.length > 0 ? filtered : [...DEFAULT_PLATFORMS];
-}
+// --- Admin-only Product Operations ---
 
 export interface ProductInput {
   title: string;
@@ -642,7 +572,7 @@ function sanitizeProductInput(input: ProductInput) {
   const coverImage = input.coverImage.trim();
   const screenshots = (input.screenshots ?? [])
     .map((s) => s.trim())
-    .filter((s) => s && isValidImageValue(s, SCHEMA_LIMITS.SCREENSHOT_MAX))
+    .filter(Boolean)
     .slice(0, SCHEMA_LIMITS.MAX_SCREENSHOTS);
   const authorName = input.authorName.trim().slice(0, SCHEMA_LIMITS.AUTHOR_MAX);
   const categoryId = input.categoryId.trim();
@@ -665,9 +595,6 @@ function sanitizeProductInput(input: ProductInput) {
   if (!ID_PATTERN.test(categoryId) || categoryId.length > SCHEMA_LIMITS.ID_MAX) {
     throw new Error('Vui lòng chọn danh mục phân loại hợp lệ.');
   }
-  if (!isValidImageValue(coverImage)) {
-    throw new Error('Ảnh bìa không hợp lệ hoặc vượt quá dung lượng cho phép.');
-  }
 
   return {
     title,
@@ -687,129 +614,101 @@ function sanitizeProductInput(input: ProductInput) {
 export async function createProduct(input: ProductInput): Promise<string> {
   const clean = sanitizeProductInput(input);
   const id = generateDocId('prod');
-  const path = `products/${id}`;
   const publishNow = input.isPublishedToFeed !== false;
-  const { inlineCoverImage, mediaCoverImage, hasMedia } = splitProductMedia(
-    clean.coverImage,
-    clean.screenshots,
+  const sb = requireSupabase();
+
+  const coverUrl = await ensureImageUrl(clean.coverImage, `products_${id}`, 'cover');
+  const shotUrls = await Promise.all(
+    clean.screenshots.map((s, idx) => ensureImageUrl(s, `products_${id}`, `shot_${idx}`)),
   );
-  try {
-    await setDoc(doc(db, 'products', id), {
-      ...clean,
-      coverImage: inlineCoverImage,
-      screenshots: [],
-      hasMedia,
-      pinStartAt: 0,
-      pinEndAt: 0,
-      pinKeepAfterExpiry: true,
-      isDeleted: false,
-      isPublishedToFeed: publishNow,
-      ...(publishNow ? { feedPublishedAt: serverTimestamp() } : {}),
-      visitCount: 0,
-      lastVisitorId: '',
-      likeCount: 0,
-      lastLikerId: '',
-      ratingSum: 0,
-      ratingCount: 0,
-      lastReviewerId: '',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    if (hasMedia) {
-      await setDoc(doc(db, 'products', id, 'media', 'gallery'), {
-        coverImage: mediaCoverImage,
-        screenshots: clean.screenshots,
-        updatedAt: serverTimestamp(),
-      });
-      mediaMemoryCache.set(id, {
-        coverImage: mediaCoverImage,
-        screenshots: clean.screenshots,
-        updatedAt: Date.now(),
-      });
-    }
-    return id;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
-  }
+
+  const { error } = await sb.from('products').insert({
+    id,
+    title: clean.title,
+    description: clean.description,
+    url: clean.url,
+    type: clean.type,
+    category_id: clean.categoryId,
+    genre: clean.genre,
+    platforms: clean.platforms,
+    cover_image: coverUrl,
+    screenshots: shotUrls,
+    author_name: clean.authorName,
+    is_pinned: clean.isPinned,
+    is_published_to_feed: publishNow,
+    feed_published_at: publishNow ? new Date().toISOString() : null,
+  });
+  if (error) throwReadableError(error, 'Không thể đăng ứng dụng.');
+  return id;
 }
 
 export async function updateProduct(productId: string, input: ProductInput): Promise<void> {
   const clean = sanitizeProductInput(input);
-  const path = `products/${productId}`;
-  const { inlineCoverImage, mediaCoverImage, hasMedia } = splitProductMedia(
-    clean.coverImage,
-    clean.screenshots,
-  );
-  try {
-    const payload: Record<string, unknown> = {
-      ...clean,
-      coverImage: inlineCoverImage,
-      screenshots: [],
-      hasMedia,
-      updatedAt: serverTimestamp(),
-    };
-    if (typeof input.isPublishedToFeed === 'boolean') {
-      payload.isPublishedToFeed = input.isPublishedToFeed;
-    }
-    await updateDoc(doc(db, 'products', productId), payload);
+  const sb = requireSupabase();
 
-    const mediaRef = doc(db, 'products', productId, 'media', 'gallery');
-    if (hasMedia) {
-      await setDoc(mediaRef, {
-        coverImage: mediaCoverImage,
-        screenshots: clean.screenshots,
-        updatedAt: serverTimestamp(),
-      });
-      mediaMemoryCache.set(productId, {
-        coverImage: mediaCoverImage,
-        screenshots: clean.screenshots,
-        updatedAt: Date.now(),
-      });
-    } else {
-      await deleteDoc(mediaRef).catch(() => undefined);
-      mediaMemoryCache.delete(productId);
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+  const coverUrl = await ensureImageUrl(clean.coverImage, `products_${productId}`, 'cover');
+  const shotUrls = await Promise.all(
+    clean.screenshots.map((s, idx) => ensureImageUrl(s, `products_${productId}`, `shot_${idx}`)),
+  );
+
+  const payload: Record<string, unknown> = {
+    title: clean.title,
+    description: clean.description,
+    url: clean.url,
+    type: clean.type,
+    category_id: clean.categoryId,
+    genre: clean.genre,
+    platforms: clean.platforms,
+    cover_image: coverUrl,
+    screenshots: shotUrls,
+    author_name: clean.authorName,
+    is_pinned: clean.isPinned,
+    updated_at: new Date().toISOString(),
+  };
+  if (typeof input.isPublishedToFeed === 'boolean') {
+    payload.is_published_to_feed = input.isPublishedToFeed;
   }
+
+  const { error } = await sb.from('products').update(payload).eq('id', productId);
+  if (error) throwReadableError(error, 'Không thể lưu thay đổi.');
 }
 
 export async function publishProductToFeed(productId: string): Promise<void> {
-  const path = `products/${productId}`;
-  try {
-    await updateDoc(doc(db, 'products', productId), {
-      isPublishedToFeed: true,
-      feedPublishedAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
+  const sb = requireSupabase();
+  const { error } = await sb
+    .from('products')
+    .update({
+      is_published_to_feed: true,
+      feed_published_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', productId);
+  if (error) throwReadableError(error, 'Không thể đăng bài lên Khám phá.');
 }
 
 export async function moveProductToTrash(productId: string): Promise<void> {
-  const path = `products/${productId}`;
-  try {
-    await updateDoc(doc(db, 'products', productId), {
-      isDeleted: true,
-      isPinned: false,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
+  const sb = requireSupabase();
+  const { error } = await sb
+    .from('products')
+    .update({
+      is_deleted: true,
+      is_pinned: false,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', productId);
+  if (error) throwReadableError(error, 'Không thể chuyển vào thùng rác.');
 }
 
 export async function restoreProductFromTrash(productId: string): Promise<void> {
-  const path = `products/${productId}`;
-  try {
-    await updateDoc(doc(db, 'products', productId), {
-      isDeleted: false,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
+  const sb = requireSupabase();
+  const { error } = await sb
+    .from('products')
+    .update({
+      is_deleted: false,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', productId);
+  if (error) throwReadableError(error, 'Không thể khôi phục ứng dụng.');
 }
 
 export async function scheduleProductPin(
@@ -819,174 +718,85 @@ export async function scheduleProductPin(
   pinKeepAfterExpiry: boolean,
   unpinIds: string[] = [],
 ): Promise<void> {
-  const path = `products/${productId}`;
-  try {
-    const batch = writeBatch(db);
-    for (const oldId of unpinIds) {
-      if (oldId === productId) continue;
-      batch.update(doc(db, 'products', oldId), {
-        isPinned: false,
-        updatedAt: serverTimestamp(),
-      });
-    }
-    batch.update(doc(db, 'products', productId), {
-      isPinned: true,
-      pinStartAt: Math.max(0, Math.round(pinStartAt)),
-      pinEndAt: Math.max(0, Math.round(pinEndAt)),
-      pinKeepAfterExpiry: Boolean(pinKeepAfterExpiry),
-      updatedAt: serverTimestamp(),
-    });
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+  const sb = requireSupabase();
+  const toUnpin = unpinIds.filter((oldId) => oldId !== productId);
+  if (toUnpin.length > 0) {
+    await sb
+      .from('products')
+      .update({ is_pinned: false, updated_at: new Date().toISOString() })
+      .in('id', toUnpin);
   }
-}
-
-export async function pinProductWithCover(
-  productId: string,
-  coverImage: string,
-): Promise<void> {
-  if (!isValidImageValue(coverImage)) {
-    throw new Error('Ảnh 9:9 không hợp lệ hoặc quá nặng.');
-  }
-  const path = `products/${productId}`;
-  const isHeavy = isBase64DataImage(coverImage);
-  try {
-    if (isHeavy) {
-      const existing = await fetchProductMedia(productId);
-      await setDoc(doc(db, 'products', productId, 'media', 'gallery'), {
-        coverImage,
-        screenshots: existing.screenshots,
-        updatedAt: serverTimestamp(),
-      });
-      mediaMemoryCache.set(productId, {
-        coverImage,
-        screenshots: existing.screenshots,
-        updatedAt: Date.now(),
-      });
-    }
-    await updateDoc(doc(db, 'products', productId), {
-      isPinned: true,
-      coverImage: isHeavy ? '' : coverImage,
-      ...(isHeavy ? { hasMedia: true } : {}),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
+  const { error } = await sb
+    .from('products')
+    .update({
+      is_pinned: true,
+      pin_start_at: Math.max(0, Math.round(pinStartAt)),
+      pin_end_at: Math.max(0, Math.round(pinEndAt)),
+      pin_keep_after_expiry: Boolean(pinKeepAfterExpiry),
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', productId);
+  if (error) throwReadableError(error, 'Không thể gim ứng dụng.');
 }
 
 export async function toggleProductPin(productId: string, isPinned: boolean): Promise<void> {
-  const path = `products/${productId}`;
-  try {
-    await updateDoc(doc(db, 'products', productId), {
-      isPinned,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
+  const sb = requireSupabase();
+  const { error } = await sb
+    .from('products')
+    .update({ is_pinned: isPinned, updated_at: new Date().toISOString() })
+    .eq('id', productId);
+  if (error) throwReadableError(error, 'Không thể cập nhật trạng thái gim.');
 }
 
 export async function deleteProduct(productId: string): Promise<void> {
-  const path = `products/${productId}`;
-  try {
-    await deleteDoc(doc(db, 'products', productId, 'media', 'gallery')).catch(() => undefined);
-    mediaMemoryCache.delete(productId);
-    await deleteDoc(doc(db, 'products', productId));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
+  const sb = requireSupabase();
+  const { error } = await sb.from('products').delete().eq('id', productId);
+  if (error) throwReadableError(error, 'Không thể xóa vĩnh viễn ứng dụng.');
 }
 
-/**
- * One-time admin migration: moves heavy base64 coverImage & screenshots from main
- * products/{id} documents into products/{id}/media/gallery so homepage reads drop ~100x.
- */
-export async function migrateProductMediaToSubcollection(
-  products: ProductDoc[],
-  onProgress?: (done: number, total: number) => void,
-): Promise<{ migrated: number; skipped: number }> {
-  const targets = products.filter((p) => productHasInlineHeavyMedia(p));
-  let migrated = 0;
-  for (let i = 0; i < targets.length; i += 1) {
-    const p = targets[i];
-    const { inlineCoverImage, mediaCoverImage, hasMedia } = splitProductMedia(
-      p.coverImage,
-      p.screenshots,
-    );
-    if (hasMedia) {
-      await setDoc(doc(db, 'products', p.id, 'media', 'gallery'), {
-        coverImage: mediaCoverImage,
-        screenshots: p.screenshots,
-        updatedAt: serverTimestamp(),
-      });
-      await updateDoc(doc(db, 'products', p.id), {
-        coverImage: inlineCoverImage,
-        screenshots: [],
-        hasMedia: true,
-        updatedAt: serverTimestamp(),
-      });
-      mediaMemoryCache.set(p.id, {
-        coverImage: mediaCoverImage,
-        screenshots: p.screenshots,
-        updatedAt: Date.now(),
-      });
-      migrated += 1;
-    }
-    onProgress?.(i + 1, targets.length);
-  }
-  return { migrated, skipped: products.length - migrated };
-}
+// --- Admin-only Submissions Operations ---
 
 export async function fetchSubmissions(): Promise<SubmissionDoc[]> {
-  const path = 'submissions';
-  try {
-    const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(100));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => {
-      const data = d.data();
-      const rawStatus = data.status;
-      const status: SubmissionStatus =
-        rawStatus === 'approved' || rawStatus === 'rejected' ? rawStatus : 'pending';
-      return {
-        id: d.id,
-        appUrl: String(data.appUrl ?? ''),
-        zaloPhone: String(data.zaloPhone ?? ''),
-        kind: data.kind === 'claim' ? 'claim' : 'submit',
-        productId: data.productId ? String(data.productId) : undefined,
-        productTitle: data.productTitle ? String(data.productTitle) : undefined,
-        note: data.note ? String(data.note) : undefined,
-        status,
-        createdAt: toMillis(data.createdAt),
-        updatedAt: toMillis(data.updatedAt),
-      };
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
+  const sb = requireSupabase();
+  const { data, error } = await sb
+    .from('submissions')
+    .select('*')
+    .order('created_at', { ascending: false })
+    .limit(100);
+  if (error) throwReadableError(error, 'Không thể tải danh sách yêu cầu.');
+  return (data ?? []).map((row) => {
+    const rawStatus = row.status;
+    const status: SubmissionStatus =
+      rawStatus === 'approved' || rawStatus === 'rejected' ? rawStatus : 'pending';
+    return {
+      id: String(row.id ?? ''),
+      appUrl: String(row.app_url ?? ''),
+      zaloPhone: String(row.zalo_phone ?? ''),
+      kind: row.kind === 'claim' ? 'claim' : 'submit',
+      productId: row.product_id ? String(row.product_id) : undefined,
+      productTitle: row.product_title ? String(row.product_title) : undefined,
+      note: row.note ? String(row.note) : undefined,
+      status,
+      createdAt: toMillis(row.created_at),
+      updatedAt: toMillis(row.updated_at),
+    };
+  });
 }
 
 export async function updateSubmissionStatus(
   submissionId: string,
   status: SubmissionStatus,
 ): Promise<void> {
-  const path = `submissions/${submissionId}`;
-  try {
-    await updateDoc(doc(db, 'submissions', submissionId), {
-      status,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
+  const sb = requireSupabase();
+  const { error } = await sb
+    .from('submissions')
+    .update({ status, updated_at: new Date().toISOString() })
+    .eq('id', submissionId);
+  if (error) throwReadableError(error, 'Không thể cập nhật yêu cầu.');
 }
 
 export async function deleteSubmission(submissionId: string): Promise<void> {
-  const path = `submissions/${submissionId}`;
-  try {
-    await deleteDoc(doc(db, 'submissions', submissionId));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
+  const sb = requireSupabase();
+  const { error } = await sb.from('submissions').delete().eq('id', submissionId);
+  if (error) throwReadableError(error, 'Không thể xóa yêu cầu.');
 }

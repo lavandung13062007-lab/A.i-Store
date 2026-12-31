@@ -7,19 +7,19 @@ import {
   deleteProduct,
   deleteSubmission,
   fetchLinkMetadata,
-  fetchProductMedia,
   fetchSubmissions,
-  migrateProductMediaToSubcollection,
   moveProductToTrash,
   publishProductToFeed,
   restoreProductFromTrash,
   scheduleProductPin,
+  seedStarterCategories,
   toggleProductPin,
   updateCategory,
   updateProduct,
   updateSubmissionStatus,
+  uploadImageBlobToStorage,
 } from '../lib/dataService';
-import { compressImageToDataUrl } from '../lib/imageUtils';
+import { compressImageToBlob } from '../lib/imageUtils';
 import {
   CategoryDoc,
   DEFAULT_PLATFORMS,
@@ -32,7 +32,6 @@ import {
   PLATFORM_OPTIONS,
   PlatformType,
   ProductDoc,
-  productHasInlineHeavyMedia,
   ProductType,
   SCHEMA_LIMITS,
   SubmissionDoc,
@@ -64,6 +63,7 @@ interface AdminPanelProps {
   products: ProductDoc[];
   onClose: () => void;
   onRefreshCatalog: () => Promise<void>;
+  onSignOut: () => void;
 }
 
 function toDateTimeLocal(ms: number): string {
@@ -108,6 +108,7 @@ export function AdminPanel({
   products,
   onClose,
   onRefreshCatalog,
+  onSignOut,
 }: AdminPanelProps) {
   const [view, setView] = useState<AdminView>('menu');
 
@@ -161,9 +162,6 @@ export function AdminPanel({
 
   // --- SHARED STATUS ---
   const [busy, setBusy] = useState(false);
-  const [loadingMedia, setLoadingMedia] = useState(false);
-  const [migrating, setMigrating] = useState(false);
-  const [migrateProgress, setMigrateProgress] = useState<{ done: number; total: number } | null>(null);
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
   const lastAutoFetchedRef = useRef('');
@@ -231,10 +229,6 @@ export function AdminPanel({
   const pendingReqCount = useMemo(
     () => submissions.filter((s) => s.status === 'pending').length,
     [submissions],
-  );
-  const legacyMediaCount = useMemo(
-    () => products.filter((p) => productHasInlineHeavyMedia(p)).length,
-    [products],
   );
 
   const selectedCategory = useMemo(
@@ -379,46 +373,23 @@ export function AdminPanel({
     setSelectedGenre(p.genre ?? '');
     setPublishFirstPost(p.isPublishedToFeed !== false);
     setView('add');
-
-    if (p.hasMedia && (p.screenshots.length === 0 || !p.coverImage)) {
-      setLoadingMedia(true);
-      fetchProductMedia(p.id)
-        .then((media) => {
-          if (!p.coverImage && media.coverImage) {
-            setSquareCover(media.coverImage);
-            setFetchedCover(media.coverImage);
-          }
-          if (p.screenshots.length === 0 && media.screenshots.length > 0) {
-            setScreenshots(media.screenshots);
-          }
-        })
-        .finally(() => {
-          setLoadingMedia(false);
-        });
-    } else {
-      setLoadingMedia(false);
-    }
   }
 
-  async function handleMigrateMedia() {
-    if (migrating || legacyMediaCount === 0) return;
-    setMigrating(true);
-    setMigrateProgress({ done: 0, total: legacyMediaCount });
+  async function handleSeedStarterCategories() {
+    if (busy) return;
+    setBusy(true);
     setFeedback(null);
     try {
-      const res = await migrateProductMediaToSubcollection(products, (done, total) => {
-        setMigrateProgress({ done, total });
-      });
+      await seedStarterCategories();
       await onRefreshCatalog();
       setFeedback({
         kind: 'ok',
-        text: `Đã tách ảnh nhẹ xong cho ${res.migrated} ứng dụng! Từ giờ lượt đọc trang chủ giảm khoảng 100 lần.`,
+        text: 'Đã tạo sẵn 9 danh mục mẫu. Bạn có thể đăng app ngay!',
       });
     } catch (err) {
       setFeedback({ kind: 'err', text: parseError(err) });
     } finally {
-      setMigrating(false);
-      setMigrateProgress(null);
+      setBusy(false);
     }
   }
 
@@ -429,8 +400,10 @@ export function AdminPanel({
     setUploadingCover(true);
     setFeedback(null);
     try {
-      const compressed = await compressImageToDataUrl(file, 720, 720, 140_000);
-      setSquareCover(compressed);
+      const blob = await compressImageToBlob(file, 720, 720, 0.84);
+      const folder = editingId ? `products_${editingId}` : 'drafts';
+      const url = await uploadImageBlobToStorage(blob, folder, 'cover');
+      setSquareCover(url);
       setCoverCleared(false);
     } catch (err) {
       setFeedback({ kind: 'err', text: parseError(err) });
@@ -448,11 +421,12 @@ export function AdminPanel({
     try {
       const remaining = SCHEMA_LIMITS.MAX_SCREENSHOTS - screenshots.length;
       const toProcess = files.slice(0, Math.max(0, remaining));
+      const folder = editingId ? `products_${editingId}` : 'drafts';
       const added: string[] = [];
-      for (const f of toProcess) {
-        // Compress tightly so up to 10 vertical 9:16 images stay well under Firestore 1 MiB limit
-        const compressed = await compressImageToDataUrl(f, 225, 400, 62_000);
-        added.push(compressed);
+      for (let i = 0; i < toProcess.length; i += 1) {
+        const blob = await compressImageToBlob(toProcess[i], 540, 960, 0.82);
+        const url = await uploadImageBlobToStorage(blob, folder, `shot_${i}`);
+        added.push(url);
       }
       if (added.length > 0) {
         setScreenshots((prev) => [...prev, ...added].slice(0, SCHEMA_LIMITS.MAX_SCREENSHOTS));
@@ -858,47 +832,41 @@ export function AdminPanel({
                 <SolidChevronRightIcon className="w-5 h-5 text-[#6B7280] shrink-0" />
               </button>
 
-              {/* One-tap Firestore quota optimizer: decouples heavy base64 images from main product docs */}
-              <div className="p-4 rounded-3xl bg-[#14161C] flex items-center gap-3">
-                <div className="min-w-0 flex-1">
-                  <div className="text-[14px] font-bold text-white leading-tight">
-                    Tối ưu lượt đọc Firebase
+              {/* Quick starter category seeding when starting fresh with an empty Supabase DB */}
+              {categories.length === 0 && (
+                <div className="p-4 rounded-3xl bg-[#14161C] flex items-center gap-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[14px] font-bold text-white leading-tight">
+                      Khởi tạo nhanh danh mục mẫu
+                    </div>
+                    <div className="text-xs text-[#8E95A2] mt-1">
+                      Tạo sẵn 9 danh mục ứng dụng và trò chơi để bắt đầu đăng ngay.
+                    </div>
                   </div>
-                  <div className="text-xs text-[#8E95A2] mt-1">
-                    {migrating && migrateProgress
-                      ? `Đang tách ảnh ${migrateProgress.done}/${migrateProgress.total}...`
-                      : legacyMediaCount > 0
-                        ? `Còn ${legacyMediaCount} app chứa ảnh nặng trong bản ghi chính.`
-                        : 'Tất cả app đã được tối ưu nhẹ nhất.'}
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleSeedStarterCategories()}
+                    disabled={busy}
+                    className="shrink-0 min-h-[40px] px-4 rounded-xl bg-[#2563EB] hover:bg-[#3B82F6] text-xs font-semibold text-white disabled:opacity-40 transition-colors"
+                  >
+                    {busy ? 'Đang tạo...' : 'Tạo ngay'}
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => void handleMigrateMedia()}
-                  disabled={migrating || legacyMediaCount === 0}
-                  className="shrink-0 min-h-[40px] px-4 rounded-xl bg-[#2563EB] hover:bg-[#3B82F6] text-xs font-semibold text-white disabled:opacity-40 transition-colors"
-                >
-                  {migrating
-                    ? 'Đang tách...'
-                    : legacyMediaCount > 0
-                      ? 'Tách ảnh ngay'
-                      : 'Đã tối ưu'}
-                </button>
-              </div>
+              )}
 
               <div className="p-4 rounded-3xl bg-[#14161C] space-y-3">
                 <img
-                  src="/fb-group-cover.jpg"
+                  src="/fb-group-cover.jpg?v=2"
                   alt="Ảnh bìa group Facebook A.i Store"
                   className="w-full aspect-video rounded-2xl object-cover bg-[#0B0D11]"
                 />
                 <a
-                  href="/fb-group-cover.jpg"
+                  href="/fb-group-cover.jpg?v=2"
                   download="ai-store-cover.jpg"
                   onClick={async (e) => {
                     try {
                       e.preventDefault();
-                      const res = await fetch('/fb-group-cover.jpg');
+                      const res = await fetch('/fb-group-cover.jpg?v=2');
                       const blob = await res.blob();
                       const blobUrl = URL.createObjectURL(blob);
                       const a = document.createElement('a');
@@ -917,6 +885,14 @@ export function AdminPanel({
                   Tải ảnh bìa Facebook
                 </a>
               </div>
+
+              <button
+                type="button"
+                onClick={onSignOut}
+                className="w-full min-h-[46px] rounded-2xl bg-[#14161C] hover:bg-red-500/15 text-[#9CA3AF] hover:text-red-300 text-sm font-semibold transition-colors"
+              >
+                Đăng xuất quản trị
+              </button>
             </div>
           )}
 
@@ -1349,11 +1325,11 @@ export function AdminPanel({
               {/* Primary Submit Button */}
               <button
                 type="submit"
-                disabled={busy || loadingMedia}
+                disabled={busy || uploadingCover || uploadingShots}
                 className="w-full min-h-[52px] rounded-2xl bg-[#2563EB] hover:bg-[#3B82F6] text-white text-[15px] font-bold disabled:opacity-50 transition-colors"
               >
-                {loadingMedia
-                  ? 'Đang tải ảnh cũ...'
+                {uploadingCover || uploadingShots
+                  ? 'Đang tải ảnh lên CDN...'
                   : busy
                     ? 'Đang lưu...'
                     : editingId
