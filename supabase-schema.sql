@@ -155,6 +155,24 @@ DROP POLICY IF EXISTS "Admin delete submissions" ON public.submissions;
 CREATE POLICY "Admin delete submissions" ON public.submissions
   FOR DELETE USING (public.is_admin());
 
+-- 7b. Explicit least-privilege role grants (required on newer Supabase projects)
+GRANT USAGE ON SCHEMA public TO anon, authenticated;
+
+-- Public catalog & reviews: read-only for visitors
+GRANT SELECT ON public.categories, public.products, public.reviews TO anon, authenticated;
+
+-- Public write-only submission form (RLS enforces status = 'pending')
+GRANT INSERT ON public.submissions TO anon, authenticated;
+
+-- Admin management rights (RLS public.is_admin() strictly gates every row)
+GRANT INSERT, UPDATE, DELETE ON public.categories, public.products TO authenticated;
+GRANT SELECT, UPDATE, DELETE ON public.submissions TO authenticated;
+GRANT SELECT ON public.product_visits, public.product_likes TO authenticated;
+GRANT DELETE ON public.reviews TO authenticated;
+
+-- Ensure PostgREST refreshes schema cache immediately
+NOTIFY pgrst, 'reload schema';
+
 -- 8. Atomic Public RPC Functions (prevent fake counters without opening UPDATE on products)
 CREATE OR REPLACE FUNCTION public.record_unique_visit(p_product_id text, p_device_id text)
 RETURNS boolean

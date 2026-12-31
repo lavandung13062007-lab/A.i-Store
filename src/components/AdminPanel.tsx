@@ -10,6 +10,7 @@ import {
   fetchSubmissions,
   moveProductToTrash,
   publishProductToFeed,
+  restoreLegacyBackupToSupabase,
   restoreProductFromTrash,
   scheduleProductPin,
   seedStarterCategories,
@@ -385,6 +386,24 @@ export function AdminPanel({
       setFeedback({
         kind: 'ok',
         text: 'Đã tạo sẵn 9 danh mục mẫu. Bạn có thể đăng app ngay!',
+      });
+    } catch (err) {
+      setFeedback({ kind: 'err', text: parseError(err) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRestoreLegacyBackup() {
+    if (busy) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await restoreLegacyBackupToSupabase();
+      await onRefreshCatalog();
+      setFeedback({
+        kind: 'ok',
+        text: `Đã khôi phục xong ${res.categoriesCount} danh mục và ${res.productsCount} app (16 đang hiển thị + 3 trong thùng rác) kèm đầy đủ ảnh!`,
       });
     } catch (err) {
       setFeedback({ kind: 'err', text: parseError(err) });
@@ -831,6 +850,28 @@ export function AdminPanel({
                 </div>
                 <SolidChevronRightIcon className="w-5 h-5 text-[#6B7280] shrink-0" />
               </button>
+
+              {/* One-tap restore of recovered Firebase data (6 categories + 16 active apps + 3 trashed + 100 images) */}
+              {activeProducts.length < 16 && (
+                <div className="p-4 rounded-3xl bg-[#14161C] flex items-center gap-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[14px] font-bold text-white leading-tight">
+                      Khôi phục 16 app cũ từ Firebase
+                    </div>
+                    <div className="text-xs text-[#8E95A2] mt-1">
+                      Bấm 1 lần để nạp đủ 6 danh mục, 16 app đang hiện (+3 thùng rác), lượt xem, thích, ghim & 100 ảnh gốc.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleRestoreLegacyBackup()}
+                    disabled={busy}
+                    className="shrink-0 min-h-[42px] px-4 rounded-xl bg-[#2563EB] hover:bg-[#3B82F6] text-xs font-semibold text-white disabled:opacity-40 transition-colors"
+                  >
+                    {busy ? 'Đang nạp...' : 'Khôi phục'}
+                  </button>
+                </div>
+              )}
 
               {/* Quick starter category seeding when starting fresh with an empty Supabase DB */}
               {categories.length === 0 && (

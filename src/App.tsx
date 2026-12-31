@@ -79,7 +79,7 @@ function ShowcaseApp() {
   const [categories, setCategories] = useState<CategoryDoc[]>([]);
   const [products, setProducts] = useState<ProductDoc[]>([]);
   const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<'setup' | 'generic' | null>(null);
+  const [loadError, setLoadError] = useState<'env' | 'schema' | 'permission' | 'generic' | null>(null);
 
   const [likedIds, setLikedIds] = useState<Record<string, boolean>>(() => readStoredLikes());
   const [searchQuery, setSearchQuery] = useState('');
@@ -148,7 +148,7 @@ function ShowcaseApp() {
 
   const loadCatalog = useCallback(async () => {
     if (!isSupabaseConfigured) {
-      setLoadError('setup');
+      setLoadError('env');
       setLoading(false);
       return;
     }
@@ -161,7 +161,13 @@ function ShowcaseApp() {
     } catch (err) {
       console.error('Failed to load catalog:', err);
       const msg = err instanceof Error ? err.message : '';
-      setLoadError(msg.includes('supabase-schema.sql') ? 'setup' : 'generic');
+      if (msg.includes('42501')) {
+        setLoadError('permission');
+      } else if (msg.includes('supabase-schema.sql')) {
+        setLoadError('schema');
+      } else {
+        setLoadError('generic');
+      }
     } finally {
       setLoading(false);
     }
@@ -538,14 +544,22 @@ function ShowcaseApp() {
             {!loading && products.length === 0 && loadError && (
               <div className="p-6 rounded-3xl bg-[#14161C] text-center space-y-3">
                 <div className="text-[16px] font-bold text-white">
-                  {loadError === 'setup'
-                    ? 'Đang chờ kích hoạt Supabase'
-                    : 'Không thể tải dữ liệu lúc này'}
+                  {loadError === 'env'
+                    ? 'Thiếu biến môi trường Supabase trên Vercel'
+                    : loadError === 'permission'
+                      ? 'Thiếu quyền đọc bảng trên Supabase'
+                      : loadError === 'schema'
+                        ? 'Chưa tạo bảng trên Supabase'
+                        : 'Không thể tải dữ liệu lúc này'}
                 </div>
                 <p className="text-[13px] text-[#8E95A2] leading-relaxed">
-                  {loadError === 'setup'
-                    ? 'Hãy chạy file supabase-schema.sql trong SQL Editor của Supabase và kiểm tra biến môi trường trên Vercel.'
-                    : 'Kết nối tạm thời gián đoạn, bạn thử tải lại sau ít phút nhé.'}
+                  {loadError === 'env'
+                    ? 'Kiểm tra đã thêm VITE_SUPABASE_URL và VITE_SUPABASE_ANON_KEY (chọn Production) trên Vercel rồi bấm Redeploy.'
+                    : loadError === 'permission'
+                      ? 'Hãy mở Supabase SQL Editor và chạy bổ sung đoạn GRANT quyền đọc bảng cho anon/authenticated.'
+                      : loadError === 'schema'
+                        ? 'Hãy chạy file supabase-schema.sql trong SQL Editor của Supabase.'
+                        : 'Kết nối tạm thời gián đoạn, bạn thử tải lại sau ít phút nhé.'}
                 </p>
                 <button
                   type="button"

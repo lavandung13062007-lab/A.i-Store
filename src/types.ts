@@ -52,6 +52,7 @@ export function isValidImageValue(val: string, maxLen: number = SCHEMA_LIMITS.IM
   if (val.length > maxLen) return false;
   return (
     val.startsWith('/src/assets/images/') ||
+    val.startsWith('/legacy-media/') ||
     URL_PATTERN.test(val) ||
     DATA_IMAGE_PATTERN.test(val)
   );

@@ -18,6 +18,7 @@ import {
   URL_PATTERN,
   ZALO_PATTERN,
 } from '../types';
+import { LEGACY_CATEGORIES, LEGACY_PRODUCTS } from '../data/legacyRestoreData';
 import { dataUrlToBlob } from './imageUtils';
 import { getOrCreateDeviceId, requireSupabase, SUPABASE_MEDIA_BUCKET } from './supabase';
 
@@ -159,6 +160,9 @@ function throwReadableError(error: { message?: string; code?: string }, fallback
   const msg = error?.message || fallback;
   if (error?.code === 'PGRST205') {
     throw new Error('Chưa tạo bảng trên Supabase. Hãy chạy file supabase-schema.sql trong SQL Editor.');
+  }
+  if (error?.code === '42501') {
+    throw new Error('Thiếu quyền đọc bảng trên Supabase (42501). Hãy chạy đoạn GRANT trong supabase-schema.sql.');
   }
   throw new Error(msg);
 }
@@ -799,4 +803,42 @@ export async function deleteSubmission(submissionId: string): Promise<void> {
   const sb = requireSupabase();
   const { error } = await sb.from('submissions').delete().eq('id', submissionId);
   if (error) throwReadableError(error, 'Không thể xóa yêu cầu.');
+}
+
+// --- One-Tap Restore of Recovered Firebase Data (6 categories, 16 active + 3 trashed apps) ---
+
+export async function restoreLegacyBackupToSupabase(): Promise<{
+  categoriesCount: number;
+  productsCount: number;
+}> {
+  const sb = requireSupabase();
+
+  // 1. Upsert all 6 original categories (preserving exact IDs, emojis, and game genres)
+  const { error: catErr } = await sb
+    .from('categories')
+    .upsert(LEGACY_CATEGORIES, { onConflict: 'id' });
+  if (catErr) throwReadableError(catErr, 'Không thể khôi phục danh mục cũ.');
+
+  // 2. Upsert all 19 recovered products (16 active + 3 trashed) with real /legacy-media/ images
+  const { error: prodErr } = await sb
+    .from('products')
+    .upsert(LEGACY_PRODUCTS, { onConflict: 'id' });
+  if (prodErr) throwReadableError(prodErr, 'Không thể khôi phục danh sách ứng dụng cũ.');
+
+  // 3. Remove empty default placeholder starter categories so only real categories show up
+  const starterIds = DEFAULT_CATEGORIES.map((c) => c.id);
+  const { data: usedRows } = await sb
+    .from('products')
+    .select('category_id')
+    .in('category_id', starterIds);
+  const usedSet = new Set((usedRows ?? []).map((r) => String(r.category_id ?? '')));
+  const unusedStarterIds = starterIds.filter((id) => !usedSet.has(id));
+  if (unusedStarterIds.length > 0) {
+    await sb.from('categories').delete().in('id', unusedStarterIds);
+  }
+
+  return {
+    categoriesCount: LEGACY_CATEGORIES.length,
+    productsCount: LEGACY_PRODUCTS.length,
+  };
 }
